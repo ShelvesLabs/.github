@@ -1,0 +1,289 @@
+name: Enforce repository settings
+
+# Without the organization's GitHub App every step only warns. A scheduled run carries no
+# repository in its event, so the repository is read from the API.
+
+on:
+  workflow_call:
+    inputs:
+      required-checks:
+        description: Status checks required on the default branch and on `release/*`, separated by commas; empty requires none.
+        type: string
+        default: "ci / validate,compliance / validate"
+      extra-labels:
+        description: JSON array of extra labels for this repository (name, color, description).
+        type: string
+        default: "[]"
+      app-client-id:
+        description: Client ID of the organization's GitHub App; empty leaves every step on the default token, which only reads.
+        type: string
+        default: ""
+    secrets:
+      app-private-key:
+        description: Private key of that GitHub App.
+        required: false
+
+permissions: {}
+
+jobs:
+  enforce:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      REQUIRED_CHECKS: ${{ inputs.required-checks }}
+      EXTRA_LABELS: ${{ inputs.extra-labels }}
+    steps:
+      - name: Repository name
+        id: repo
+        run: echo "name=${GITHUB_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Token of the organization's GitHub App
+        id: app
+        if: inputs.app-client-id != ''
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          repositories: ${{ steps.repo.outputs.name }}
+          permission-administration: write
+          permission-issues: write
+
+      - name: Repository and default branch
+        id: visibility
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+        run: |
+          if read -r VISIBILITY BRANCH < <(gh api "repos/${GITHUB_REPOSITORY}" --jq '"\(.visibility) \(.default_branch)"'); then
+            echo "::notice::Default branch: ${BRANCH}"
+          else
+            VISIBILITY=unknown
+            BRANCH=main
+            echo "::warning::Could not read the repository; the steps that depend on it are skipped."
+          fi
+          {
+            echo "public=$([ "$VISIBILITY" = "public" ] && echo true || echo false)"
+            echo "default-branch=${BRANCH}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Squash merge only, delete branch on merge, no Discussions
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{ steps.app.outputs.token || github.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            try {
+              const { data: current } = await github.rest.repos.get({ owner, repo });
+              const wanted = {
+                allow_squash_merge: true,
+                allow_merge_commit: false,
+                allow_rebase_merge: false,
+                // The squash commit is the pull request title, which becomes its CHANGELOG.md line.
+                squash_merge_commit_title: "PR_TITLE",
+                squash_merge_commit_message: "PR_BODY",
+                delete_branch_on_merge: true,
+                has_issues: true,
+                has_discussions: false,
+              };
+              const updates = Object.fromEntries(
+                Object.entries(wanted).filter(([key, value]) => current[key] !== value),
+              );
+              if (Object.keys(updates).length === 0) {
+                core.info('Merge settings already configured.');
+              } else {
+                await github.rest.repos.update({ owner, repo, ...updates });
+                core.info('Updated merge settings: ' + JSON.stringify(updates));
+              }
+            } catch (e) {
+              core.warning('Could not update merge settings: ' + e.message);
+            }
+
+      - name: Security features (private reporting, alerts, secret scanning)
+        env:
+          IS_PUBLIC: ${{ steps.visibility.outputs.public }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{ steps.app.outputs.token || github.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const isPublic = process.env.IS_PUBLIC === 'true';
+            const publicOnly = new Set(['private vulnerability reporting', 'secret scanning + push protection']);
+            const steps = [
+              ['private vulnerability reporting', () => github.request('PUT /repos/{owner}/{repo}/private-vulnerability-reporting', { owner, repo })],
+              ['vulnerability alerts', () => github.request('PUT /repos/{owner}/{repo}/vulnerability-alerts', { owner, repo })],
+              ['Dependabot security updates', () => github.request('PUT /repos/{owner}/{repo}/automated-security-fixes', { owner, repo })],
+              ['secret scanning + push protection', () => github.rest.repos.update({
+                owner,
+                repo,
+                security_and_analysis: {
+                  secret_scanning: { status: 'enabled' },
+                  secret_scanning_push_protection: { status: 'enabled' },
+                },
+              })],
+            ];
+            for (const [name, run] of steps) {
+              if (!isPublic && publicOnly.has(name)) {
+                core.notice(`Skipped ${name}: not available for this repository.`);
+                continue;
+              }
+              try {
+                await run();
+                core.info(`Ensured ${name}.`);
+              } catch (e) {
+                core.warning(`Could not ensure ${name}: ${e.message}`);
+              }
+            }
+
+      - name: Sync labels
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{ steps.app.outputs.token || github.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const required = [
+              { name: "type::bug",         color: "d73a4a", description: "Something isn't working" },
+              { name: "type::feature",     color: "0E8A16", description: "New feature or request" },
+              { name: "type::enhancement", color: "a2eeef", description: "Improvement to an existing feature" },
+              { name: "type::docs",        color: "0075CA", description: "Documentation" },
+              { name: "type::dependencies", color: "0366D6", description: "Dependency update (Renovate or Dependabot)" },
+              { name: "type::question",    color: "D876E3", description: "Question; usually redirected to the community channels" },
+              { name: "priority::critical", color: "B60205", description: "Immediate fix (crash, regression, security)" },
+              { name: "priority::high",     color: "D93F0B", description: "Prioritized for the next patch release" },
+              { name: "priority::medium",   color: "FBCA04", description: "Planned for an upcoming release" },
+              { name: "priority::low",      color: "0E8A16", description: "Backlog, addressed when capacity allows" },
+              { name: "OS::SteamOS", color: "1F8FFF", description: "Reported on SteamOS (Steam Deck)" },
+              { name: "OS::Bazzite", color: "9333EA", description: "Reported on Bazzite" },
+              { name: "OS::HoloISO", color: "0EA5E9", description: "Reported on HoloISO" },
+              { name: "OS::Chimera", color: "F97316", description: "Reported on ChimeraOS" },
+              { name: "OS::Linux",   color: "10B981", description: "Reported on another Linux distribution" },
+              { name: "OS::Windows", color: "0078D6", description: "Reported on Windows" },
+              { name: "OS::MacOS",   color: "A1A1AA", description: "Reported on macOS" },
+              { name: "host::shelveshub", color: "0e8a16", description: "Native plugin loaded by ShelvesHub" },
+              { name: "host::extension",  color: "006b75", description: "Plugin loaded by ShelvesHub through a format extension" },
+              { name: "good first issue", color: "7057ff", description: "Small, well-scoped, good for a first contribution" },
+              { name: "help wanted",      color: "008672", description: "Contributions welcome" },
+              { name: "stale",          color: "795548", description: "No recent activity" },
+              { name: "needs-info",     color: "FBCA04", description: "Waiting on the reporter for more information" },
+              { name: "needs-decision", color: "5319E7", description: "Open question; needs a maintainer decision" },
+              { name: "keep-open",      color: "0E8A16", description: "Exempt from stale automation" },
+            ];
+            let extra = [];
+            try {
+              extra = JSON.parse(process.env.EXTRA_LABELS || '[]');
+            } catch (e) {
+              core.warning('EXTRA_LABELS is not valid JSON; ignoring it.');
+            }
+            const replacedDefaults = ["bug", "enhancement", "documentation", "question"];
+            try {
+              const existing = await github.paginate(github.rest.issues.listLabelsForRepo, { owner, repo, per_page: 100 });
+              const byName = new Map(existing.map(l => [l.name, l]));
+              for (const label of [...required, ...extra]) {
+                const cur = byName.get(label.name);
+                if (!cur) {
+                  await github.rest.issues.createLabel({ owner, repo, ...label });
+                  core.info(`Created label: ${label.name}`);
+                } else if (cur.color.toLowerCase() !== label.color.toLowerCase() || cur.description !== label.description) {
+                  await github.rest.issues.updateLabel({ owner, repo, ...label });
+                  core.info(`Updated label: ${label.name}`);
+                }
+              }
+              for (const name of replacedDefaults.filter(n => byName.has(n))) {
+                await github.rest.issues.deleteLabel({ owner, repo, name });
+                core.info(`Deleted replaced default label: ${name}`);
+              }
+            } catch (e) {
+              core.warning('Could not sync labels: ' + e.message);
+            }
+
+      - name: Branch protection on the default branch
+        if: steps.visibility.outputs.public == 'true'
+        env:
+          DEFAULT_BRANCH: ${{ steps.visibility.outputs.default-branch }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{ steps.app.outputs.token || github.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const branch = process.env.DEFAULT_BRANCH || 'main';
+            const contexts = (process.env.REQUIRED_CHECKS || '')
+              .split(',').map(s => s.trim()).filter(Boolean);
+            // Admins can still bypass; this only blocks accidental merges
+            // of pull requests whose required checks are not green.
+            try {
+              await github.rest.repos.updateBranchProtection({
+                owner,
+                repo,
+                branch,
+                required_status_checks: { strict: true, contexts },
+                enforce_admins: false,
+                required_pull_request_reviews: null,
+                restrictions: null,
+                allow_force_pushes: false,
+                allow_deletions: false,
+                required_linear_history: true,
+              });
+              core.info(`Branch protection for ${branch} ensured (checks: ${contexts.join(', ') || 'none'}).`);
+            } catch (e) {
+              core.warning('Could not update branch protection: ' + e.message);
+            }
+
+      - name: Protection on the release branches (release/*)
+        if: steps.visibility.outputs.public == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{ steps.app.outputs.token || github.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const name = 'release branches';
+            const contexts = (process.env.REQUIRED_CHECKS || '')
+              .split(',').map(s => s.trim()).filter(Boolean);
+            // A ruleset covers every `release/X.Y` branch, including the ones created
+            // later. Same rules as the default branch: required checks, linear history,
+            // no force pushes, no deletion; admins can still bypass. Creating a branch
+            // is not blocked by the checks, so `release/X.Y` can be cut from `main`.
+            const rules = [
+              { type: 'deletion' },
+              { type: 'non_fast_forward' },
+              { type: 'required_linear_history' },
+            ];
+            if (contexts.length > 0) {
+              rules.push({
+                type: 'required_status_checks',
+                parameters: {
+                  strict_required_status_checks_policy: true,
+                  do_not_enforce_on_create: true,
+                  required_status_checks: contexts.map(context => ({ context })),
+                },
+              });
+            }
+            const ruleset = {
+              name,
+              target: 'branch',
+              enforcement: 'active',
+              conditions: { ref_name: { include: ['refs/heads/release/*'], exclude: [] } },
+              // Repository role 5 is the admin role.
+              bypass_actors: [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' }],
+              rules,
+            };
+            try {
+              const existing = await github.paginate('GET /repos/{owner}/{repo}/rulesets', {
+                owner,
+                repo,
+                includes_parents: false,
+                per_page: 100,
+              });
+              const current = existing.find(r => r.name === name && r.source_type === 'Repository');
+              if (current) {
+                await github.request('PUT /repos/{owner}/{repo}/rulesets/{ruleset_id}', {
+                  owner,
+                  repo,
+                  ruleset_id: current.id,
+                  ...ruleset,
+                });
+                core.info(`Ruleset "${name}" updated (checks: ${contexts.join(', ') || 'none'}).`);
+              } else {
+                await github.request('POST /repos/{owner}/{repo}/rulesets', { owner, repo, ...ruleset });
+                core.info(`Ruleset "${name}" created (checks: ${contexts.join(', ') || 'none'}).`);
+              }
+            } catch (e) {
+              core.warning('Could not update the release branch ruleset: ' + e.message);
+            }

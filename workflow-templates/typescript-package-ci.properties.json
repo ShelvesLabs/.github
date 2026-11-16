@@ -1,0 +1,7 @@
+{
+  "name": "Shelves Labs: TypeScript package CI",
+  "description": "Calls the organization's reusable Node package workflow (pnpm, Node 26, check, build, optional check:pack, non-blocking macOS and Windows) and its compliance checks.",
+  "iconName": "octicon package",
+  "categories": ["TypeScript", "JavaScript", "Continuous integration"],
+  "filePatterns": ["package.json$", "pnpm-lock.yaml$", "tsconfig.json$"]
+}

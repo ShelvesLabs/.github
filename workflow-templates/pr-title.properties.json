@@ -1,0 +1,6 @@
+{
+  "name": "Shelves Labs: pull request title",
+  "description": "Checks that the pull request title follows Conventional Commits, since it becomes the squash commit and the CHANGELOG.md line.",
+  "iconName": "octicon git-pull-request",
+  "categories": ["Automation"]
+}

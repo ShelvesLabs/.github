@@ -1,0 +1,6 @@
+{
+  "name": "Shelves Labs: enforce repository settings",
+  "description": "Weekly settings as code: squash-only merges, security features, labels and branch protection with required checks.",
+  "iconName": "octicon gear",
+  "categories": ["Automation"]
+}

@@ -1,0 +1,107 @@
+name: Checkout sibling repositories
+description: >-
+  Clones other organization repositories next to the repository and builds each one, so that
+  `link:../<repo>` dependencies resolve in CI. Run it after setting up pnpm and Node.js and before
+  `pnpm install`.
+
+inputs:
+  repositories:
+    description: >-
+      Sibling repository names, separated by spaces, commas or new lines, in build order: a
+      repository is built after the ones it links to.
+    required: true
+  app-client-id:
+    description: Client ID of the organization's GitHub App; without it the clones are anonymous.
+    default: ""
+  app-private-key:
+    description: Private key of that GitHub App.
+    default: ""
+  build:
+    description: Run `pnpm install --frozen-lockfile` and `pnpm run build` in each sibling.
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Read the repository list
+      id: list
+      shell: bash
+      env:
+        REPOSITORIES: ${{ inputs.repositories }}
+      run: |
+        set -euo pipefail -f
+        names=()
+        for name in $(printf '%s\n' "$REPOSITORIES" | tr ',' ' '); do
+          if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ || "$name" == "." || "$name" == ".." ]]; then
+            echo "::error::Invalid repository name: ${name}"
+            exit 1
+          fi
+          names+=("$name")
+        done
+        if [ "${#names[@]}" -eq 0 ]; then
+          echo "::error::No sibling repository given."
+          exit 1
+        fi
+        parent=$(cd "${GITHUB_WORKSPACE}/.." && pwd)
+        {
+          echo "names=${names[*]}"
+          echo "csv=$(IFS=,; echo "${names[*]}")"
+          echo "parent=${parent}"
+        } >> "$GITHUB_OUTPUT"
+        echo "Siblings: ${names[*]} (in ${parent})"
+
+    - name: Create a GitHub App token
+      id: app
+      if: inputs.app-client-id != '' && inputs.app-private-key != ''
+      uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+      with:
+        client-id: ${{ inputs.app-client-id }}
+        private-key: ${{ inputs.app-private-key }}
+        owner: ${{ github.repository_owner }}
+        repositories: ${{ steps.list.outputs.csv }}
+        permission-contents: read
+
+    - name: Clone the siblings
+      shell: bash
+      env:
+        NAMES: ${{ steps.list.outputs.names }}
+        PARENT: ${{ steps.list.outputs.parent }}
+        OWNER: ${{ github.repository_owner }}
+        TOKEN: ${{ steps.app.outputs.token }}
+        SERVER: ${{ github.server_url }}
+      run: |
+        set -euo pipefail -f
+        auth=()
+        if [ -n "$TOKEN" ]; then
+          header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::${header#AUTHORIZATION: basic }"
+          # Passed per command, so the token is never written to a .git/config.
+          auth=(-c "http.${SERVER}/.extraheader=${header}")
+        else
+          echo "::notice::No GitHub App given; cloning anonymously."
+        fi
+        for name in $NAMES; do
+          target="${PARENT}/${name}"
+          if [ -e "$target" ]; then
+            echo "::error::${target} already exists; a sibling cannot share a name with this repository or another sibling."
+            exit 1
+          fi
+          echo "::group::Clone ${OWNER}/${name}"
+          git ${auth[@]+"${auth[@]}"} clone --depth 1 --single-branch "${SERVER}/${OWNER}/${name}.git" "$target"
+          git -C "$target" log -1 --format='%H %s'
+          echo "::endgroup::"
+        done
+
+    - name: Build the siblings
+      if: inputs.build == 'true'
+      shell: bash
+      env:
+        NAMES: ${{ steps.list.outputs.names }}
+        PARENT: ${{ steps.list.outputs.parent }}
+      run: |
+        set -euo pipefail -f
+        for name in $NAMES; do
+          echo "::group::Build ${name}"
+          (cd "${PARENT}/${name}" && pnpm install --frozen-lockfile && pnpm run build)
+          echo "::endgroup::"
+        done

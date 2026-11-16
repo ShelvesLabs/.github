@@ -1,0 +1,6 @@
+{
+  "name": "Shelves Labs: prepare release",
+  "description": "Writes the version's CHANGELOG.md section from the merged pull request titles with git-cliff, sets the version and opens the release pull request.",
+  "iconName": "octicon tag",
+  "categories": ["Automation", "Deployment"]
+}

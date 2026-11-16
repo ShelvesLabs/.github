@@ -1,0 +1,107 @@
+name: Rust crate
+
+# Only the advisories run here: compliance runs cargo-deny's licenses, bans and sources checks.
+
+on:
+  workflow_call:
+    inputs:
+      toolchain:
+        description: Rust toolchain.
+        type: string
+        default: "stable"
+      os:
+        description: JSON array of runner labels.
+        type: string
+        default: '["ubuntu-latest"]'
+      cargo-args:
+        description: Extra arguments for clippy and test, e.g. `--all-features` or `--workspace`.
+        type: string
+        default: "--all-features"
+      deny:
+        description: Run the cargo-deny advisories check (needs a deny.toml).
+        type: boolean
+        default: true
+      working-directory:
+        description: Crate or workspace directory.
+        type: string
+        default: "."
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: rust ${{ inputs.toolchain }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_ARGS: ${{ inputs.cargo-args }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch (no release tags)
+        with:
+          toolchain: ${{ inputs.toolchain }}
+          components: rustfmt, clippy
+
+      - name: Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ inputs.working-directory }}
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: |
+          # shellcheck disable=SC2086
+          cargo clippy --all-targets $CARGO_ARGS -- -D warnings
+
+      - name: Test
+        run: |
+          # shellcheck disable=SC2086
+          cargo test $CARGO_ARGS
+
+  deny:
+    name: cargo-deny
+    if: inputs.deny
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          manifest-path: ${{ inputs.working-directory }}/Cargo.toml
+          command: check
+          command-arguments: advisories
+
+  validate:
+    name: validate
+    needs: [rust, deny]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: All jobs passed
+        env:
+          RUST: ${{ needs.rust.result }}
+          DENY: ${{ needs.deny.result }}
+        run: |
+          echo "rust: $RUST, cargo-deny: $DENY"
+          test "$RUST" = "success"
+          test "$DENY" = "success" || test "$DENY" = "skipped"

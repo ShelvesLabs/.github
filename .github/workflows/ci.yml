@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Workflows and templates (actionlint)
+        env:
+          ACTIONLINT_VERSION: "v1.7.12"
+        run: |
+          # Templates use the `$default-branch` placeholder, which GitHub fills in on use; the single
+          # quotes keep it literal for sed.
+          tmp="$(mktemp -d)"
+          for f in workflow-templates/*.yml; do
+            # shellcheck disable=SC2016
+            sed 's/\$default-branch/main/g' "$f" > "$tmp/$(basename "$f")"
+          done
+          go run "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}" .github/workflows/*.yml "$tmp"/*.yml
+
+      - name: JSON files parse
+        run: |
+          git ls-files -z '*.json' | while IFS= read -r -d '' f; do
+            python3 -m json.tool "$f" > /dev/null || { echo "::error file=$f::invalid JSON"; exit 1; }
+          done
+
+  validate:
+    name: ci / validate
+    needs: lint
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: All jobs passed
+        env:
+          LINT_RESULT: ${{ needs.lint.result }}
+        run: |
+          echo "lint: $LINT_RESULT"
+          test "$LINT_RESULT" = "success"
+
+  compliance:
+    uses: ./.github/workflows/compliance.yml

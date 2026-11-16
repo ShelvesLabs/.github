@@ -1,0 +1,7 @@
+{
+  "name": "Shelves Labs: Rust crate CI",
+  "description": "Calls the organization's reusable Rust workflow (rustfmt, clippy with warnings as errors, tests, cargo-deny advisories) and its compliance checks.",
+  "iconName": "octicon gear",
+  "categories": ["Rust", "Continuous integration"],
+  "filePatterns": ["Cargo.toml$", "Cargo.lock$"]
+}

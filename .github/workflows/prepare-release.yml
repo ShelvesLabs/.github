@@ -1,0 +1,237 @@
+name: Prepare release
+
+# Only X.Y.Z and X.Y.0-beta.N are cut: a draft is never published, so a contract in draft is first
+# cut final. `manifest: node` runs `npm version`, which also runs the package's `version` script; a
+# plugin whose shps.json repeats the version keeps it in step there.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version to release, without the leading v (for example 1.4.0 or 1.4.0-beta.2).
+        type: string
+        required: true
+      manifest:
+        description: "Where the version lives: node (package.json), rust (Cargo.toml), python (pyproject.toml) or none."
+        type: string
+        default: node
+      dry-run:
+        description: Only print the CHANGELOG section the release would get; change nothing and open no pull request.
+        type: boolean
+        default: false
+      app-client-id:
+        description: Client ID of the organization's GitHub App, which opens the pull request (one opened with the default token starts no workflows).
+        type: string
+        default: ""
+    secrets:
+      app-private-key:
+        description: Private key of that GitHub App.
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Token of the organization's GitHub App
+        id: app
+        if: inputs.app-client-id != '' && !inputs.dry-run
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Check that a token is available
+        if: ${{ !inputs.dry-run }}
+        env:
+          HAS_TOKEN: ${{ steps.app.outputs.token != '' }}
+        run: |
+          [ "$HAS_TOKEN" = "true" ] || { echo "::error::Pass app-client-id and app-private-key"; exit 1; }
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token || github.token }}
+
+      - name: Check the version against the branch
+        id: meta
+        env:
+          VERSION: ${{ inputs.version }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          if ! [[ "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-beta\.[0-9]+)?$ ]]; then
+            echo "::error::${VERSION} is not X.Y.Z or X.Y.0-beta.N (other prerelease labels, drafts included, are never published)"
+            exit 1
+          fi
+          MAJOR=${BASH_REMATCH[1]}; MINOR=${BASH_REMATCH[2]}; PATCH=${BASH_REMATCH[3]}; BETA=${BASH_REMATCH[4]}
+          if [ -n "$BETA" ] && [ "$PATCH" != "0" ]; then
+            echo "::error::Betas are only for X.Y.0"
+            exit 1
+          fi
+          if [ "$PATCH" = "0" ] && [ "$BRANCH" != "main" ]; then
+            echo "::error::${VERSION} is cut from main, not ${BRANCH}"
+            exit 1
+          fi
+          if [ "$PATCH" != "0" ] && [ "$BRANCH" != "release/${MAJOR}.${MINOR}" ]; then
+            echo "::error::${VERSION} is cut from release/${MAJOR}.${MINOR}, not ${BRANCH}"
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
+            echo "::error::Tag v${VERSION} already exists"
+            exit 1
+          fi
+          # A beta lists what changed since the previous tag; a final release, since the previous
+          # final release reachable from here, so its betas fold into one section.
+          if [ -n "$BETA" ]; then
+            PREV=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null || true)
+            echo "ignore=" >> "$GITHUB_OUTPUT"
+          else
+            PREV=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-beta.*' HEAD 2>/dev/null || true)
+            echo "ignore=v.*-beta\..*" >> "$GITHUB_OUTPUT"
+          fi
+          # No earlier tag: no range, so git-cliff reads the whole history.
+          echo "range=${PREV:+${PREV}..HEAD}" >> "$GITHUB_OUTPUT"
+          echo "Previous release: ${PREV:-none}"
+
+      - name: Write the CHANGELOG section
+        env:
+          VERSION: ${{ inputs.version }}
+          RANGE: ${{ steps.meta.outputs.range }}
+          IGNORE: ${{ steps.meta.outputs.ignore }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          GIT_CLIFF_VERSION: "2.14.2"
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          # A repository with its own `cliff.toml` next to its CHANGELOG.md uses that one instead.
+          CONFIG="$RUNNER_TEMP/cliff.toml"
+          if [ -f cliff.toml ]; then CONFIG=cliff.toml; else cat > "$CONFIG" <<'CLIFF'
+          # One line per squash-merged pull request title, with its pull request link (REPO_URL).
+
+          [changelog]
+          header = ""
+          body = """
+          {%- macro line(commit) -%}
+          {%- set title = commit.message | split(pat="\n") | first | trim | upper_first -%}
+          {%- set parts = title | split(pat=" (#") -%}
+          - {% if commit.breaking %}**Breaking:** {% endif -%}
+          {%- if parts | length > 1 -%}
+          {%- set pr = parts | last | trim_end_matches(pat=")") -%}
+          {{ parts | slice(end=-1) | join(sep=" (#") }} ([#{{ pr }}]({{ get_env(name="REPO_URL", default="") }}/pull/{{ pr }}))
+          {%- else -%}
+          {{ title }}
+          {%- endif %}
+          {% endmacro line -%}
+          {% if version -%}
+          ## {{ version | trim_start_matches(pat="v") }} - {{ timestamp | date(format="%Y-%m-%d", timezone="America/Sao_Paulo") }}
+          {%- else -%}
+          ## Unreleased
+          {%- endif %}
+
+          {% for commit in commits | filter(attribute="breaking", value=true) -%}
+          {{ self::line(commit=commit) }}
+          {%- endfor -%}
+          {% for commit in commits | filter(attribute="breaking", value=false) -%}
+          {{ self::line(commit=commit) }}
+          {%- endfor %}
+          """
+          footer = ""
+          trim = false
+
+          [git]
+          conventional_commits = true
+          filter_unconventional = true
+          split_commits = false
+          protect_breaking_commits = true
+          commit_parsers = [
+            { message = "^chore\\(release\\)", skip = true },
+            { message = "^.*", group = "Changes" },
+          ]
+          filter_commits = false
+          tag_pattern = "v[0-9]+\\.[0-9]+\\.[0-9]+.*"
+          topo_order = false
+          sort_commits = "oldest"
+          CLIFF
+          fi
+          [ -f CHANGELOG.md ] || printf '# Changelog\n' > CHANGELOG.md
+          ARGS=(--config "$CONFIG" --tag "v${VERSION}" --strip all)
+          [ -n "$IGNORE" ] && ARGS+=(--ignore-tags "$IGNORE")
+          [ -n "$RANGE" ] && ARGS+=("$RANGE")
+          npx --yes "git-cliff@${GIT_CLIFF_VERSION}" "${ARGS[@]}" > "$RUNNER_TEMP/generated.md"
+          HEADING=$(head -n 1 "$RUNNER_TEMP/generated.md")
+          grep '^- ' "$RUNNER_TEMP/generated.md" > "$RUNNER_TEMP/lines.md" || true
+          if grep -q '^## \[\?Unreleased' CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has an Unreleased section; sections are generated at release time, remove it"
+            exit 1
+          fi
+          if [ ! -s "$RUNNER_TEMP/lines.md" ]; then
+            echo "::error::No pull request with a Conventional Commits title since the previous release"
+            exit 1
+          fi
+          { printf '%s\n\n' "$HEADING"; cat "$RUNNER_TEMP/lines.md"; } > "$RUNNER_TEMP/section.md"
+          # The new section goes above the earlier ones: after the title and any text that
+          # introduces them, before the first `## ` heading.
+          awk -v section="$RUNNER_TEMP/section.md" '
+            function emit(gap,   l) { while ((getline l < section) > 0) print l; if (gap) print ""; done = 1 }
+            !done && /^## / { emit(1) }
+            { print; last = $0 }
+            END { if (!done) { if (NR > 0 && last != "") print ""; emit(0) } }
+          ' CHANGELOG.md > "$RUNNER_TEMP/CHANGELOG.md"
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run: CHANGELOG.md would get this section:"
+            awk -v heading="$HEADING" '$0 == heading { show = 1 } show && /^## / && $0 != heading { exit } show && NF { while (blank > 0) { print ""; blank-- } print; next } show { blank++ }' "$RUNNER_TEMP/CHANGELOG.md"
+            exit 0
+          fi
+          mv "$RUNNER_TEMP/CHANGELOG.md" CHANGELOG.md
+          sed -n '1,40p' CHANGELOG.md
+
+      - name: Set the version
+        if: ${{ !inputs.dry-run }}
+        env:
+          VERSION: ${{ inputs.version }}
+          MANIFEST: ${{ inputs.manifest }}
+        run: |
+          case "$MANIFEST" in
+            node) npm version "$VERSION" --no-git-tag-version --allow-same-version ;;
+            rust)
+              awk -v v="$VERSION" '
+                /^\[/ { pkg = ($0 == "[package]") }
+                pkg && !done && /^version *=/ { print "version = \"" v "\""; done = 1; next }
+                { print }
+              ' Cargo.toml > "$RUNNER_TEMP/Cargo.toml" && mv "$RUNNER_TEMP/Cargo.toml" Cargo.toml
+              if [ -f Cargo.lock ]; then cargo update --workspace --offline; fi ;;
+            python)
+              awk -v v="$VERSION" '
+                /^\[/ { prj = ($0 == "[project]") }
+                prj && !done && /^version *=/ { print "version = \"" v "\""; done = 1; next }
+                { print }
+              ' pyproject.toml > "$RUNNER_TEMP/pyproject.toml" && mv "$RUNNER_TEMP/pyproject.toml" pyproject.toml ;;
+            none) ;;
+            *) echo "::error::Unknown manifest ${MANIFEST}"; exit 1 ;;
+          esac
+
+      - name: Open the release pull request
+        if: ${{ !inputs.dry-run }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          VERSION: ${{ inputs.version }}
+          BASE: ${{ github.ref_name }}
+        run: |
+          BRANCH="release-prep/v${VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git add -A
+          git commit -m "chore(release): v${VERSION}"
+          git push origin "$BRANCH"
+          gh pr create --base "$BASE" --head "$BRANCH" \
+            --title "chore(release): v${VERSION}" \
+            --body "Sets the version to ${VERSION} and adds its CHANGELOG.md section, generated from the merged pull request titles. After merging, tag the merge commit \`v${VERSION}\`."

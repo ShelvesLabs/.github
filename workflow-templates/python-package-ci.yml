@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [$default-branch, "release/**"]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# The job names `ci` and `compliance` give the required checks `ci / validate` and
+# `compliance / validate`.
+jobs:
+  ci:
+    uses: shelveslabs/.github/.github/workflows/python-package.yml@main
+    with:
+      python-versions: '["3.11", "3.12", "3.13", "3.14", "3.15"]'
+      commands: |
+        uv run pytest
+        uv run ruff check
+        uv run ruff format --check
+
+  compliance:
+    uses: shelveslabs/.github/.github/workflows/compliance.yml@main

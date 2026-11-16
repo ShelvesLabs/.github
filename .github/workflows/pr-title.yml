@@ -1,0 +1,39 @@
+name: Pull request title
+
+# The squash-merged title becomes the CHANGELOG.md line. Renovate's titles name packages and
+# versions that cannot be shortened, so they may pass the length limit but still need the form.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          TYPES: "feat fix perf refactor test docs build ci chore revert"
+          MAX: 72
+        run: |
+          TYPE_RE=$(printf '%s' "$TYPES" | tr -s ' ' '|')
+          if ! printf '%s' "$TITLE" | grep -Eq "^(${TYPE_RE})(\([a-z0-9][a-z0-9-]*\))?!?: [a-z0-9]"; then
+            echo "::error::The title must be '<type>(<optional scope>): <summary>' with a type in: ${TYPES}, and the summary in lowercase imperative (see CONTRIBUTING.md)."
+            exit 1
+          fi
+          case "$TITLE" in
+            *.) echo "::error::The title must not end with a period."; exit 1 ;;
+          esac
+          if [ "${#TITLE}" -gt "$MAX" ]; then
+            if [ "$AUTHOR" = "renovate[bot]" ]; then
+              echo "::notice::The title has ${#TITLE} characters, over the limit of ${MAX}; accepted because Renovate generates it."
+            else
+              echo "::error::The title has ${#TITLE} characters; the limit is ${MAX}."
+              exit 1
+            fi
+          fi
+          echo "Title accepted: ${TITLE}"

@@ -1,0 +1,264 @@
+name: Release npm package
+
+# Everything that can fail because of the code or the configuration runs before `npm publish`,
+# which cannot be undone; a run that failed before it is re-run as it is. If the GitHub release
+# fails after it, create the release by hand from `npm pack <name>@<version>`.
+# The caller grants contents, id-token, attestations and artifact-metadata write.
+
+on:
+  workflow_call:
+    inputs:
+      scripts:
+        description: Package scripts to run before packing, separated by spaces.
+        type: string
+        default: "check build"
+      pack-checks:
+        description: Run the package's `check:pack` script before packing.
+        type: boolean
+        default: true
+      assets:
+        description: Extra files the scripts write, attached to the GitHub release next to the tarball, separated by spaces.
+        type: string
+        default: ""
+      python-version:
+        description: Python version to set up (with uv) for packages whose checks run Python; empty skips it.
+        type: string
+        default: ""
+      siblings:
+        description: Organization repositories to clone next to the repository and build first, in build order, separated by spaces.
+        type: string
+        default: ""
+      source-siblings:
+        description: Organization repositories to clone without building, for files the checks read.
+        type: string
+        default: ""
+      app-client-id:
+        description: Client ID of the organization's GitHub App, which reads the siblings and creates the GitHub release so that `release` events reach other workflows.
+        type: string
+        default: ""
+    secrets:
+      app-private-key:
+        description: Private key of that GitHub App.
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Check the tag against the package version
+        id: meta
+        run: |
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            echo "::error::${GITHUB_REF_NAME} is a branch; a release runs only from its version tag."
+            exit 1
+          fi
+          VERSION=$(node -p "require('./package.json').version")
+          NAME=$(node -p "require('./package.json').name")
+          if [ "${GITHUB_REF_NAME}" != "v${VERSION}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match the package version ${VERSION} (expected v${VERSION})."
+            exit 1
+          fi
+          {
+            echo "version=${VERSION}"
+            echo "name=${NAME}"
+            echo "tag=${GITHUB_REF_NAME}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Choose the npm dist-tag
+        id: dist
+        env:
+          NAME: ${{ steps.meta.outputs.name }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          node --input-type=module - "$NAME" "$VERSION" <<'SCRIPT'
+          import { appendFileSync } from "node:fs";
+
+          const [name, version] = process.argv.slice(2);
+          const core = (v) => v.split(/[-+]/)[0].split(".").map(Number);
+          const newer = (a, b) => {
+            const [x, y] = [core(a), core(b)];
+            for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+            return false;
+          };
+
+          const response = await fetch(`https://registry.npmjs.org/${name.replace("/", "%2f")}`, {
+            headers: { accept: "application/vnd.npm.install-v1+json" },
+          });
+          if (!response.ok && response.status !== 404) {
+            console.log(`::error::The npm registry answered ${response.status} for ${name}; run the release again later.`);
+            process.exit(1);
+          }
+          const { "dist-tags": tags = {}, versions = {} } = response.ok ? await response.json() : {};
+          if (versions[version]) {
+            console.log(`::error::${name}@${version} is already on npm, and a version is published once. If its GitHub release is missing, create it by hand.`);
+            process.exit(1);
+          }
+
+          // A prerelease never moves `latest`, and neither does a patch of an older line.
+          let tag = "latest";
+          if (version.includes("-")) tag = "next";
+          else if (tags.latest && newer(tags.latest, version)) tag = `release-${core(version).slice(0, 2).join(".")}`;
+          console.log(`${name}@${version} goes to the "${tag}" dist-tag (latest: ${tags.latest || "none"}).`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\nlatest=${tag === "latest"}\n`);
+          SCRIPT
+
+      # Notes for people who use a product live on the organization site, not in the repository.
+      - name: Read the CHANGELOG section
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          if [ ! -f CHANGELOG.md ]; then
+            echo "::error::No CHANGELOG.md; run Prepare release for ${VERSION} first."
+            exit 1
+          fi
+          # From the version's heading to the next `## ` heading, without blank lines at either end.
+          awk -v v="$VERSION" '
+            /^## / {
+              if (found) exit
+              heading = $2
+              gsub(/^\[|\]$/, "", heading)
+              if (heading == v || heading == "v" v) { found = 1; next }
+            }
+            found { print }
+          ' CHANGELOG.md | awk 'NF { while (blank > 0) { print ""; blank-- } started = 1; print; next } started { blank++ }' > "$RUNNER_TEMP/NOTES.md"
+          if [ ! -s "$RUNNER_TEMP/NOTES.md" ]; then
+            echo "::error::CHANGELOG.md has no section for ${VERSION} (\`## ${VERSION} - YYYY-MM-DD\` or \`## [${VERSION}]\`), or it is empty; run Prepare release first."
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/NOTES.md"
+
+      - name: Setup Python
+        if: inputs.python-version != ''
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      # The checks of a package with Python files run ruff through uv (`uvx`).
+      - name: Setup uv
+        if: inputs.python-version != ''
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+
+      - name: Checkout and build sibling repositories
+        if: inputs.siblings != ''
+        uses: shelveslabs/.github/.github/actions/checkout-siblings@main
+        with:
+          repositories: ${{ inputs.siblings }}
+          app-client-id: ${{ inputs.app-client-id }}
+          app-private-key: ${{ secrets.app-private-key }}
+
+      - name: Checkout source sibling repositories
+        if: inputs.source-siblings != ''
+        uses: shelveslabs/.github/.github/actions/checkout-siblings@main
+        with:
+          repositories: ${{ inputs.source-siblings }}
+          build: "false"
+          app-client-id: ${{ inputs.app-client-id }}
+          app-private-key: ${{ secrets.app-private-key }}
+
+      - name: Check npm supports trusted publishing
+        run: |
+          NPM=$(npm --version)
+          echo "npm ${NPM}"
+          node -e "const [a,b,c]=process.argv[1].split('.').map(Number);process.exit(a>11||(a===11&&(b>5||(b===5&&c>=1)))?0:1)" "$NPM" \
+            || { echo "::error::npm ${NPM} is older than 11.5.1 (no OIDC trusted publishing)"; exit 1; }
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run scripts
+        env:
+          SCRIPTS: ${{ inputs.scripts }}
+        run: |
+          for script in $SCRIPTS; do
+            echo "::group::pnpm run $script"
+            pnpm run "$script"
+            echo "::endgroup::"
+          done
+
+      - name: Package checks
+        if: inputs.pack-checks
+        run: pnpm run check:pack
+
+      - name: Pack tarball
+        id: pack
+        env:
+          ASSETS: ${{ inputs.assets }}
+        run: |
+          mkdir -p .pack
+          pnpm pack --pack-destination .pack
+          TARBALL=$(ls .pack/*.tgz)
+          for asset in $ASSETS; do
+            name=$(basename "$asset")
+            [ -f "$asset" ] || { echo "::error::The release file ${asset} was not written by the scripts."; exit 1; }
+            [ ! -e ".pack/${name}" ] || { echo "::error::Two release files are named ${name}."; exit 1; }
+            cp "$asset" ".pack/${name}"
+          done
+          # Checksums of everything the GitHub release carries.
+          (cd .pack && sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS" && mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS)
+          cat .pack/SHA256SUMS
+          echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.pack.outputs.tarball }}
+
+      # Minted before the publish, so a misconfigured app stops the release while nothing is out.
+      - name: Token of the organization's GitHub App
+        id: app
+        if: inputs.app-client-id != ''
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Publish to npm (trusted publishing)
+        env:
+          DIST_TAG: ${{ steps.dist.outputs.tag }}
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: npm publish "$TARBALL" --provenance --access public --ignore-scripts --tag "$DIST_TAG"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          NAME: ${{ steps.meta.outputs.name }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          LATEST: ${{ steps.dist.outputs.latest }}
+        run: |
+          ARGS=(--repo "$GITHUB_REPOSITORY" --title "${NAME} ${TAG}" --verify-tag --notes-file "$RUNNER_TEMP/NOTES.md")
+          if [[ "$VERSION" == *-* ]]; then
+            ARGS+=(--prerelease)
+          elif [ "$LATEST" != "true" ]; then
+            ARGS+=(--latest=false)
+          fi
+          gh release create "$TAG" .pack/* "${ARGS[@]}"

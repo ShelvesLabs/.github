@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [$default-branch, "release/**"]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# The job names `ci` and `compliance` give the required checks `ci / validate` and
+# `compliance / validate`.
+jobs:
+  ci:
+    uses: shelveslabs/.github/.github/workflows/node-package.yml@main
+    with:
+      # A package that publishes support for Node 24 tests it too: '["24", "26"]'.
+      node-versions: '["26"]'
+      scripts: "check build"
+      # true for a published package: runs its `check:pack` script.
+      pack-checks: false
+      upload-tarball: true
+      # Repositories this package links as `link:../<repo>`, in build order.
+      siblings: ""
+      app-client-id: ${{ vars.ORG_BOT_CLIENT_ID }}
+    secrets:
+      app-private-key: ${{ secrets.ORG_BOT_PRIVATE_KEY }}
+
+  compliance:
+    uses: shelveslabs/.github/.github/workflows/compliance.yml@main
+
+  # Not required. macOS and Windows, on the runs the condition below allows and by hand.
+  cross-os:
+    if: github.event.repository.visibility == 'public' || github.event_name == 'workflow_dispatch'
+    uses: shelveslabs/.github/.github/workflows/node-package.yml@main
+    with:
+      os: '["macos-latest", "windows-latest"]'
+      siblings: ""
+      app-client-id: ${{ vars.ORG_BOT_CLIENT_ID }}
+    secrets:
+      app-private-key: ${{ secrets.ORG_BOT_PRIVATE_KEY }}

@@ -1,0 +1,21 @@
+name: Enforce repository settings
+
+# Same as workflow-templates/enforce-repo-settings.yml, but calling the workflow from this tree.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "7 5 * * 1" # Mondays at 05:07, Brasília time
+      timezone: America/Sao_Paulo
+
+permissions: {}
+
+jobs:
+  enforce:
+    uses: ./.github/workflows/enforce-repo-settings.yml
+    with:
+      required-checks: "ci / validate,compliance / validate"
+      extra-labels: "[]"
+      app-client-id: ${{ vars.ORG_BOT_CLIENT_ID }}
+    secrets:
+      app-private-key: ${{ secrets.ORG_BOT_PRIVATE_KEY }}

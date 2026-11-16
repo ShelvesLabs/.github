@@ -1,0 +1,578 @@
+name: Compliance
+
+# The guard below is the one place in the organization that looks for the plugin system it blocks.
+# It always scans the whole repository, so a second call for a subfolder runs it again.
+
+on:
+  workflow_call:
+    inputs:
+      js-licenses:
+        description: Check the licenses of JS production dependencies (skipped when there is no package.json).
+        type: boolean
+        default: true
+      rust:
+        description: Run cargo-deny with the deny.toml next to the manifest.
+        type: boolean
+        default: false
+      exceptions-file:
+        description: JSON file with approved exceptions, relative to the working directory.
+        type: string
+        default: ".github/license-exceptions.json"
+      working-directory:
+        description: Package, crate or project directory.
+        type: string
+        default: "."
+
+permissions:
+  contents: read
+
+env:
+  ALLOWED_LICENSES: "MIT MIT-0 ISC 0BSD BSD-2-Clause BSD-3-Clause Apache-2.0 CC0-1.0 Zlib Unicode-3.0 BlueOak-1.0.0 PSF-2.0 Python-2.0 BSL-1.0 CDLA-Permissive-2.0"
+  # Accepted only for packages that ship data; each match is reported for review.
+  DATA_LICENSES: "CC-BY-4.0"
+  EXCEPTIONS_FILE: ${{ inputs.exceptions-file }}
+
+jobs:
+  guard:
+    name: guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+
+      - name: Unsupported plugin system guard
+        shell: bash
+        run: |
+          node <<'SCRIPT'
+          const fs = require("node:fs");
+          const { execFileSync } = require("node:child_process");
+
+          const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8", maxBuffer: 1 << 28 })
+            .split("\0")
+            .filter(Boolean);
+          const base = (file) => file.split("/").pop();
+          // Built at run time so the names are not spelled in a tracked file.
+          const word = ["de", "cky"].join("");
+          const frontend = ["DF", "L"].join("");
+          const jsName = new RegExp(`^(@${word}\\/|${word}-)`, "i");
+          const jsAlias = new RegExp(`npm:(@${word}\\/|${word}-)`, "i");
+          const lockName = new RegExp(`(^|[^\\w.-])(@${word}\\/[\\w.-]+|${word}-[\\w.-]+)`, "i");
+          const crateName = new RegExp(`(^|[^\\w.-])${word}[-_][\\w-]+`, "i");
+          const importPath = new RegExp(`["'\`]@${word}\\/`);
+          const globals = new RegExp(`\\b(${frontend}|${word}Frontend${["Li", "b"].join("")})\\b`);
+          const sourceFile = /\.(c|m)?(j|t)sx?$|\.(vue|svelte|astro|html?)$/i;
+          const lockFiles = new Set(["pnpm-lock.yaml", "pnpm-workspace.yaml", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "bun.lock", ".yarnrc.yml", ".npmrc"]);
+          const crateFiles = /^(Cargo\.toml|Cargo\.lock|pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(\.lock)?|setup\.(cfg|py)|requirements[\w.-]*\.(txt|in))$/i;
+          const depFields = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "overrides", "resolutions"];
+
+          const findings = [];
+          const report = (file, line, message) => findings.push({ file, line, message });
+
+          function eachLine(file, test, message) {
+            let text;
+            try {
+              text = fs.readFileSync(file, "utf8");
+            } catch {
+              return;
+            }
+            text.split(/\r?\n/).forEach((line, index) => {
+              if (test.test(line)) report(file, index + 1, message);
+            });
+          }
+
+          function checkManifest(file) {
+            let manifest;
+            try {
+              manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+            } catch {
+              return;
+            }
+            const walk = (value, where) => {
+              if (!value || typeof value !== "object") return;
+              for (const [key, inner] of Object.entries(value)) {
+                if (jsName.test(key)) report(file, 1, `Forbidden dependency "${key}" in ${where}.`);
+                if (typeof inner === "string" && jsAlias.test(inner)) report(file, 1, `Forbidden dependency alias "${inner}" in ${where}.`);
+                walk(inner, where);
+              }
+            };
+            for (const field of depFields) walk(manifest[field], field);
+            if (manifest.pnpm) walk(manifest.pnpm.overrides, "pnpm.overrides");
+            for (const field of ["bundleDependencies", "bundledDependencies"]) {
+              if (Array.isArray(manifest[field])) {
+                for (const name of manifest[field]) if (jsName.test(String(name))) report(file, 1, `Forbidden dependency "${name}" in ${field}.`);
+              }
+            }
+          }
+
+          for (const file of files) {
+            const name = base(file);
+            if (name === "package.json") checkManifest(file);
+            else if (lockFiles.has(name)) eachLine(file, lockName, "Forbidden dependency in a lockfile or package-manager config.");
+            else if (crateFiles.test(name)) eachLine(file, crateName, "Forbidden dependency in a Rust or Python manifest.");
+            if (sourceFile.test(name)) {
+              eachLine(file, importPath, "Forbidden import.");
+              eachLine(file, globals, "Forbidden global.");
+            }
+          }
+
+          for (const f of findings) console.log(`::error file=${f.file},line=${f.line}::${f.message}`);
+          console.log(`${files.length} tracked files checked, ${findings.length} findings.`);
+          process.exit(findings.length > 0 ? 1 : 0);
+          SCRIPT
+
+  js-licenses:
+    name: js licenses
+    if: inputs.js-licenses
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Detect package manager
+        id: detect
+        run: |
+          if [ ! -f package.json ]; then
+            echo "manager=none" >> "$GITHUB_OUTPUT"
+            echo "::notice::No package.json in ${PWD}; JS license check skipped."
+          elif [ -f pnpm-lock.yaml ]; then
+            echo "manager=pnpm" >> "$GITHUB_OUTPUT"
+          elif [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then
+            echo "manager=npm" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::package.json without pnpm-lock.yaml or package-lock.json; commit a lockfile."
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        if: steps.detect.outputs.manager == 'pnpm'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: ${{ inputs.working-directory }}/package.json
+
+      - name: Setup Node.js
+        if: steps.detect.outputs.manager != 'none'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+
+      - name: Install production dependencies (no scripts)
+        if: steps.detect.outputs.manager != 'none'
+        env:
+          MANAGER: ${{ steps.detect.outputs.manager }}
+        run: |
+          if [ "$MANAGER" = "pnpm" ]; then
+            pnpm install --frozen-lockfile --ignore-scripts --prod
+          else
+            npm ci --ignore-scripts --omit=dev
+          fi
+
+      - name: Check dependency licenses
+        if: steps.detect.outputs.manager != 'none'
+        run: |
+          node <<'SCRIPT'
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          const words = (value) => (value || "").split(/[\s,]+/).filter(Boolean);
+          const allowed = new Set(words(process.env.ALLOWED_LICENSES));
+          const dataOnly = new Set(words(process.env.DATA_LICENSES));
+          const exceptionsFile = process.env.EXCEPTIONS_FILE || "";
+
+          let exceptions = [];
+          if (exceptionsFile && fs.existsSync(exceptionsFile)) {
+            const parsed = JSON.parse(fs.readFileSync(exceptionsFile, "utf8"));
+            exceptions = Array.isArray(parsed.exceptions) ? parsed.exceptions : [];
+            for (const e of exceptions) {
+              if (!e || typeof e.package !== "string" || typeof e.version !== "string" || typeof e.reason !== "string") {
+                console.log(`::error file=${exceptionsFile}::Each exception needs "package", "version" and "reason" strings.`);
+                process.exit(1);
+              }
+            }
+          }
+
+          // SPDX expression: OR picks the best branch, AND the worst. Results: 2 allowed, 1 data only, 0 refused.
+          function evaluate(expression) {
+            const tokens = expression.replace(/[()]/g, " $& ").split(/\s+/).filter(Boolean);
+            let i = 0;
+            const peek = () => tokens[i];
+            function atom() {
+              const token = tokens[i++];
+              if (token === undefined) throw new Error("unexpected end");
+              if (token === "(") {
+                const value = or();
+                if (tokens[i++] !== ")") throw new Error("missing )");
+                return value;
+              }
+              if (peek() === "WITH") {
+                const exception = tokens[i + 1];
+                i += 2;
+                return allowed.has(`${token} WITH ${exception}`) ? 2 : 0;
+              }
+              const id = token.endsWith("+") ? token.slice(0, -1) : token;
+              if (allowed.has(id)) return 2;
+              if (dataOnly.has(id)) return 1;
+              return 0;
+            }
+            function and() {
+              let value = atom();
+              while (peek() === "AND") {
+                i++;
+                value = Math.min(value, atom());
+              }
+              return value;
+            }
+            function or() {
+              let value = and();
+              while (peek() === "OR") {
+                i++;
+                value = Math.max(value, and());
+              }
+              return value;
+            }
+            try {
+              const value = or();
+              return i === tokens.length ? value : 0;
+            } catch {
+              return 0;
+            }
+          }
+
+          function licenseOf(manifest) {
+            const { license, licenses } = manifest;
+            if (typeof license === "string") return license.trim();
+            if (license && typeof license.type === "string") return license.type.trim();
+            if (Array.isArray(licenses)) {
+              const ids = licenses.map((l) => (typeof l === "string" ? l : l && l.type)).filter(Boolean);
+              if (ids.length > 0) return ids.length === 1 ? ids[0] : `(${ids.join(" OR ")})`;
+            }
+            return "";
+          }
+
+          const found = new Map();
+          function addPackage(dir) {
+            let stat;
+            try {
+              stat = fs.lstatSync(dir);
+            } catch {
+              return;
+            }
+            if (stat.isSymbolicLink() || !stat.isDirectory()) return;
+            const file = path.join(dir, "package.json");
+            if (fs.existsSync(file)) {
+              const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+              if (manifest.name && manifest.version) {
+                const key = `${manifest.name}@${manifest.version}`;
+                if (!found.has(key)) found.set(key, { name: manifest.name, version: manifest.version, license: licenseOf(manifest) });
+              }
+            }
+            scan(path.join(dir, "node_modules"));
+          }
+          function scan(modules) {
+            if (!fs.existsSync(modules)) return;
+            for (const entry of fs.readdirSync(modules)) {
+              const full = path.join(modules, entry);
+              if (entry === ".bin" || entry.startsWith(".") && entry !== ".pnpm") continue;
+              if (entry === ".pnpm") {
+                for (const id of fs.readdirSync(full)) {
+                  if (id !== "node_modules") scan(path.join(full, id, "node_modules"));
+                }
+              } else if (entry.startsWith("@")) {
+                for (const name of fs.readdirSync(full)) addPackage(path.join(full, name));
+              } else {
+                addPackage(full);
+              }
+            }
+          }
+          scan("node_modules");
+
+          const used = new Set();
+          const refused = [];
+          const data = [];
+          const counts = new Map();
+          for (const pkg of [...found.values()].sort((a, b) => (a.name + a.version).localeCompare(b.name + b.version))) {
+            const label = pkg.license || "(none)";
+            counts.set(label, (counts.get(label) || 0) + 1);
+            const exception = exceptions.findIndex((e) => e.package === pkg.name && (e.version === "*" || e.version === pkg.version));
+            if (exception >= 0) {
+              used.add(exception);
+              console.log(`${pkg.name}@${pkg.version}: ${label} (exception: ${exceptions[exception].reason})`);
+              continue;
+            }
+            const result = pkg.license ? evaluate(pkg.license) : 0;
+            if (result === 1) data.push(pkg);
+            if (result === 0) refused.push(pkg);
+          }
+
+          for (const pkg of data) {
+            console.log(`::notice::${pkg.name}@${pkg.version} is ${pkg.license}, accepted for data only. Check that it ships data, not code.`);
+          }
+          exceptions.forEach((e, index) => {
+            if (!used.has(index)) console.log(`::warning file=${exceptionsFile}::Exception for ${e.package}@${e.version} matches no installed package; remove it.`);
+          });
+          for (const pkg of refused) {
+            console.log(`::error::${pkg.name}@${pkg.version} has license "${pkg.license || "(none)"}", which is not on the allowlist. Replace it or ask for an exception.`);
+          }
+
+          const summary = process.env.GITHUB_STEP_SUMMARY;
+          if (summary) {
+            const rows = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([id, n]) => `| ${id} | ${n} |`);
+            fs.appendFileSync(summary, [`### Dependency licenses (${found.size} packages)`, "", "| License | Packages |", "|---|---|", ...rows, ""].join("\n"));
+          }
+          console.log(`${found.size} packages checked, ${refused.length} refused, ${data.length} data only.`);
+          process.exit(refused.length > 0 ? 1 : 0);
+          SCRIPT
+
+  python-licenses:
+    name: python licenses
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Detect the Python project
+        id: detect
+        run: |
+          if [ ! -f pyproject.toml ] && [ ! -f uv.lock ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No pyproject.toml or uv.lock in ${PWD}; Python license check skipped."
+          elif [ ! -f uv.lock ] || [ ! -f pyproject.toml ]; then
+            echo "::error::A Python project needs both pyproject.toml and uv.lock; commit the lockfile (uv lock)."
+            exit 1
+          else
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup uv
+        if: steps.detect.outputs.found == 'true'
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          working-directory: ${{ inputs.working-directory }}
+
+      # Development groups never ship, so only the runtime dependencies the lockfile resolves are installed.
+      - name: Install runtime dependencies
+        if: steps.detect.outputs.found == 'true'
+        run: uv sync --locked --all-extras --no-default-groups --no-install-project
+
+      - name: Check dependency licenses
+        if: steps.detect.outputs.found == 'true'
+        run: |
+          .venv/bin/python -I - <<'SCRIPT'
+          import json
+          import os
+          import re
+          import sys
+          import tomllib
+          from importlib import metadata
+
+          def norm(name):
+              return re.sub(r"[-_.]+", "-", name).lower()
+
+
+          def words(value):
+              return [w for w in re.split(r"[\s,]+", value or "") if w]
+
+
+          allowed = {w.lower() for w in words(os.environ.get("ALLOWED_LICENSES"))}
+          data_only = {w.lower() for w in words(os.environ.get("DATA_LICENSES"))}
+          exceptions_file = os.environ.get("EXCEPTIONS_FILE", "")
+
+          exceptions = []
+          if exceptions_file and os.path.exists(exceptions_file):
+              with open(exceptions_file, encoding="utf-8") as f:
+                  parsed = json.load(f)
+              exceptions = parsed.get("exceptions", []) if isinstance(parsed, dict) else []
+              for e in exceptions:
+                  if not isinstance(e, dict) or not all(isinstance(e.get(k), str) for k in ("package", "version", "reason")):
+                      print(f'::error file={exceptions_file}::Each exception needs "package", "version" and "reason" strings.')
+                      sys.exit(1)
+
+
+          # SPDX expression: OR picks the best branch, AND the worst. Results: 2 allowed, 1 data only, 0 refused.
+          def evaluate(expression):
+              tokens = re.sub(r"[()]", r" \g<0> ", expression).split()
+              pos = 0
+
+              def peek():
+                  return tokens[pos] if pos < len(tokens) else None
+
+              def atom():
+                  nonlocal pos
+                  if pos >= len(tokens):
+                      raise ValueError("unexpected end")
+                  token = tokens[pos]
+                  pos += 1
+                  if token == "(":
+                      value = any_of()
+                      if peek() != ")":
+                          raise ValueError("missing )")
+                      pos += 1
+                      return value
+                  if peek() == "WITH":
+                      exception = tokens[pos + 1] if pos + 1 < len(tokens) else ""
+                      pos += 2
+                      return 2 if f"{token} WITH {exception}".lower() in allowed else 0
+                  identifier = token[:-1] if token.endswith("+") else token
+                  if identifier.lower() in allowed:
+                      return 2
+                  return 1 if identifier.lower() in data_only else 0
+
+              def all_of():
+                  nonlocal pos
+                  value = atom()
+                  while peek() == "AND":
+                      pos += 1
+                      value = min(value, atom())
+                  return value
+
+              def any_of():
+                  nonlocal pos
+                  value = all_of()
+                  while peek() == "OR":
+                      pos += 1
+                      value = max(value, all_of())
+                  return value
+
+              try:
+                  value = any_of()
+                  return value if pos == len(tokens) else 0
+              except (ValueError, IndexError):
+                  return 0
+
+
+          # Trove classifiers name a license family, not an SPDX identifier: "BSD License" does not say
+          # which BSD, and "Apache Software License" does not carry the version (read as 2.0). Any other
+          # classifier stays unknown, which counts as refused.
+          CLASSIFIERS = {
+              "MIT License": "MIT",
+              "MIT No Attribution License (MIT-0)": "MIT-0",
+              "ISC License (ISCL)": "ISC",
+              "Zero-Clause BSD (0BSD)": "0BSD",
+              "BSD License": "(BSD-2-Clause OR BSD-3-Clause)",
+              "Apache Software License": "Apache-2.0",
+              "CC0 1.0 Universal (CC0 1.0) Public Domain Dedication": "CC0-1.0",
+              "Python Software Foundation License": "PSF-2.0",
+          }
+
+
+          def license_of(meta):
+              """The SPDX expression a distribution declares: License-Expression, else a License field
+              that reads as one, else its license classifiers (several mean a choice)."""
+              expression = (meta.get("License-Expression") or "").strip()
+              if expression:
+                  return expression
+              text = (meta.get("License") or "").strip()
+              if text and "\n" not in text and evaluate(text) > 0:
+                  return text
+              ids = []
+              for classifier in meta.get_all("Classifier") or []:
+                  if classifier.startswith("License ::"):
+                      name = classifier.split("::")[-1].strip()
+                      ids.append(CLASSIFIERS.get(name, "LicenseRef-" + re.sub(r"[^A-Za-z0-9.-]+", "-", name).strip("-")))
+              if ids:
+                  return ids[0] if len(ids) == 1 else "(" + " OR ".join(ids) + ")"
+              return text if "\n" not in text else ""
+
+
+          # The repository's own projects are in the lockfile too; they are not dependencies.
+          with open("uv.lock", "rb") as f:
+              lock = tomllib.load(f)
+          own = {norm(entry["name"]) for entry in lock.get("package", []) if {"virtual", "editable"} & set(entry.get("source", {}))}
+
+          found = {}
+          for dist in metadata.distributions():
+              name = norm(dist.metadata["Name"] or "")
+              if name and name not in own and (name, dist.version) not in found:
+                  found[(name, dist.version)] = {"name": dist.metadata["Name"], "version": dist.version, "license": license_of(dist.metadata)}
+
+          used, refused, data, counts = set(), [], [], {}
+          for (name, version), pkg in sorted(found.items()):
+              label = pkg["license"] or "(none)"
+              counts[label] = counts.get(label, 0) + 1
+              index = next((i for i, e in enumerate(exceptions) if norm(e["package"]) == name and e["version"] in ("*", version)), -1)
+              if index >= 0:
+                  used.add(index)
+                  print(f"{pkg['name']}@{version}: {label} (exception: {exceptions[index]['reason']})")
+                  continue
+              result = evaluate(pkg["license"]) if pkg["license"] else 0
+              if result == 1:
+                  data.append(pkg)
+              elif result == 0:
+                  refused.append(pkg)
+
+          for pkg in data:
+              print(f"::notice::{pkg['name']}@{pkg['version']} is {pkg['license']}, accepted for data only. Check that it ships data, not code.")
+          for index, e in enumerate(exceptions):
+              if index not in used:
+                  print(f"::warning file={exceptions_file}::Exception for {e['package']}@{e['version']} matches no installed package; remove it.")
+          for pkg in refused:
+              print(f"::error::{pkg['name']}@{pkg['version']} has license \"{pkg['license'] or '(none)'}\", which is not on the allowlist. Replace it or ask for an exception.")
+
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              rows = [f"| {label} | {n} |" for label, n in sorted(counts.items(), key=lambda item: -item[1])]
+              with open(summary, "a", encoding="utf-8") as f:
+                  f.write("\n".join([f"### Python dependency licenses ({len(found)} packages)", "", "| License | Packages |", "|---|---|", *rows, ""]) + "\n")
+          print(f"{len(found)} packages checked, {len(refused)} refused, {len(data)} data only.")
+          sys.exit(1 if refused else 0)
+          SCRIPT
+
+  cargo-deny:
+    name: cargo-deny
+    if: inputs.rust
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require deny.toml
+        env:
+          DIR: ${{ inputs.working-directory }}
+        run: |
+          test -f "$DIR/deny.toml" || { echo "::error::No deny.toml in $DIR; copy one from another repository and keep its license list."; exit 1; }
+
+      - name: cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          manifest-path: ${{ inputs.working-directory }}/Cargo.toml
+          command: check
+          command-arguments: licenses bans sources
+
+  validate:
+    name: validate
+    needs: [guard, js-licenses, python-licenses, cargo-deny]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: All checks passed
+        env:
+          GUARD: ${{ needs.guard.result }}
+          JS: ${{ needs.js-licenses.result }}
+          PYTHON: ${{ needs.python-licenses.result }}
+          DENY: ${{ needs.cargo-deny.result }}
+        run: |
+          echo "guard: $GUARD, js licenses: $JS, python licenses: $PYTHON, cargo-deny: $DENY"
+          test "$GUARD" = "success"
+          test "$JS" = "success" || test "$JS" = "skipped"
+          test "$PYTHON" = "success" || test "$PYTHON" = "skipped"
+          test "$DENY" = "success" || test "$DENY" = "skipped"

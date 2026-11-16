@@ -1,0 +1,122 @@
+name: "[BUG] Bug Report"
+description: Something is broken or behaving unexpectedly
+title: "[BUG] "
+labels: ["type::bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Before submitting:** search the existing issues, and update to the latest release if you can.
+        Security problems must not be reported here: see the security policy (Security > Advisories > Report a vulnerability).
+        Third-party plugins and format extensions are never supported here. If the problem comes from one of them, report it to its author.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug.
+      placeholder: Describe the bug...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start Steam
+        2. Open the Quick Access menu
+        3. See error
+    validations:
+      required: true
+
+  - type: dropdown
+    id: host
+    attributes:
+      label: Plugin host
+      description: How the plugin runs on your device. Leave it empty for a package, tool or website.
+      options:
+        - ShelvesHub
+        - ShelvesHub, plugin through an extension
+        - Not sure
+    validations:
+      required: false
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - SteamOS (Steam Deck)
+        - Bazzite
+        - HoloISO
+        - ChimeraOS
+        - Other Linux
+        - Windows
+        - macOS
+        - Other / Unknown
+    validations:
+      required: true
+
+  - type: dropdown
+    id: arch
+    attributes:
+      label: Architecture
+      options:
+        - x86_64 / AMD64
+        - ARM64 / Apple Silicon
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: os_version
+    attributes:
+      label: OS version
+      description: For Linux, the output of `cat /etc/os-release`; for SteamOS, the build number; otherwise the version under the system settings.
+      placeholder: "e.g. SteamOS 3.7.21, Bazzite 41, Windows 11 23H2, macOS 15.5"
+    validations:
+      required: true
+
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions
+      description: |
+        Every family project involved and any format extension in use, with the version each one shows, plus the Steam client build and channel.
+        For a package, give the version from your lockfile.
+      placeholder: |
+        Deck Shelves: <version>
+        ShelvesHub: <version>
+        Format extension (if any): <name and version>
+        Package (if any): <name and version from your lockfile>
+        Steam client: <build number>, Stable or Beta
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: |
+        If the project concerned offers a diagnostics report, paste it here.
+        Review it first and remove anything you consider private.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Logs, screenshots, other installed plugins, or anything else useful.
+    validations:
+      required: false

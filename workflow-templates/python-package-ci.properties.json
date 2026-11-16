@@ -1,0 +1,7 @@
+{
+  "name": "Shelves Labs: Python package CI",
+  "description": "Calls the organization's reusable Python workflow (uv, Python 3.11 to 3.15, an OS matrix) and its compliance checks.",
+  "iconName": "octicon beaker",
+  "categories": ["Python", "Continuous integration"],
+  "filePatterns": ["pyproject.toml$", "uv.lock$"]
+}

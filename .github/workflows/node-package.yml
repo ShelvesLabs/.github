@@ -112,6 +112,7 @@ jobs:
           name: package-${{ github.sha }}
           path: ${{ inputs.working-directory }}/.pack/*.tgz
           if-no-files-found: error
+          include-hidden-files: true
 
   validate:
     name: validate

@@ -165,20 +165,20 @@ jobs:
         with:
           enable-cache: false
 
-      - name: Checkout and build sibling repositories
-        if: inputs.siblings != ''
-        uses: shelveslabs/.github/.github/actions/checkout-siblings@main
-        with:
-          repositories: ${{ inputs.siblings }}
-          app-client-id: ${{ inputs.app-client-id }}
-          app-private-key: ${{ secrets.app-private-key }}
-
       - name: Checkout source sibling repositories
         if: inputs.source-siblings != ''
         uses: shelveslabs/.github/.github/actions/checkout-siblings@main
         with:
           repositories: ${{ inputs.source-siblings }}
           build: "false"
+          app-client-id: ${{ inputs.app-client-id }}
+          app-private-key: ${{ secrets.app-private-key }}
+
+      - name: Checkout and build sibling repositories
+        if: inputs.siblings != ''
+        uses: shelveslabs/.github/.github/actions/checkout-siblings@main
+        with:
+          repositories: ${{ inputs.siblings }}
           app-client-id: ${{ inputs.app-client-id }}
           app-private-key: ${{ secrets.app-private-key }}
 

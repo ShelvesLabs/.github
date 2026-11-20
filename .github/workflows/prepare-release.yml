@@ -1,8 +1,9 @@
 name: Prepare release
 
-# Only X.Y.Z and X.Y.0-beta.N are cut: a draft is never published, so a contract in draft is first
-# cut final. `manifest: node` runs `npm version`, which also runs the package's `version` script; a
-# plugin whose shps.json repeats the version keeps it in step there.
+# Only X.Y.Z, X.Y.0-beta.N and X.Y.0-rc.N are cut: a draft is never published, so a contract in
+# draft is first cut as a release candidate or final. `manifest: node` runs `npm version`, which
+# also runs the package's `version` script; a plugin whose shps.json repeats the version keeps it in
+# step there.
 
 on:
   workflow_call:
@@ -68,13 +69,13 @@ jobs:
           VERSION: ${{ inputs.version }}
           BRANCH: ${{ github.ref_name }}
         run: |
-          if ! [[ "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-beta\.[0-9]+)?$ ]]; then
-            echo "::error::${VERSION} is not X.Y.Z or X.Y.0-beta.N (other prerelease labels, drafts included, are never published)"
+          if ! [[ "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-(beta|rc)\.[0-9]+)?$ ]]; then
+            echo "::error::${VERSION} is not X.Y.Z, X.Y.0-beta.N or X.Y.0-rc.N (other prerelease labels, drafts included, are never published)"
             exit 1
           fi
           MAJOR=${BASH_REMATCH[1]}; MINOR=${BASH_REMATCH[2]}; PATCH=${BASH_REMATCH[3]}; BETA=${BASH_REMATCH[4]}
           if [ -n "$BETA" ] && [ "$PATCH" != "0" ]; then
-            echo "::error::Betas are only for X.Y.0"
+            echo "::error::Betas and release candidates are only for X.Y.0"
             exit 1
           fi
           if [ "$PATCH" = "0" ] && [ "$BRANCH" != "main" ]; then
@@ -89,14 +90,14 @@ jobs:
             echo "::error::Tag v${VERSION} already exists"
             exit 1
           fi
-          # A beta lists what changed since the previous tag; a final release, since the previous
+          # A prerelease lists what changed since the previous tag; a final release, since the previous
           # final release reachable from here, so its betas fold into one section.
           if [ -n "$BETA" ]; then
             PREV=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null || true)
             echo "ignore=" >> "$GITHUB_OUTPUT"
           else
-            PREV=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-beta.*' HEAD 2>/dev/null || true)
-            echo "ignore=v.*-beta\..*" >> "$GITHUB_OUTPUT"
+            PREV=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-beta.*' --exclude '*-rc.*' HEAD 2>/dev/null || true)
+            echo "ignore=v.*-(beta|rc)\..*" >> "$GITHUB_OUTPUT"
           fi
           # No earlier tag: no range, so git-cliff reads the whole history.
           echo "range=${PREV:+${PREV}..HEAD}" >> "$GITHUB_OUTPUT"

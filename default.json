@@ -3,6 +3,8 @@
   "description": "Shelves Labs shared Renovate preset. Use it with: { \"extends\": [\"github>shelveslabs/.github\"] }",
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests", ":dependencyDashboard"],
   "timezone": "America/Sao_Paulo",
+  "schedule": ["before 6am on monday"],
+  "updateNotScheduled": false,
   "labels": ["type::dependencies"],
   "semanticCommits": "enabled",
   "rangeStrategy": "auto",

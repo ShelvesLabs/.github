@@ -14,6 +14,7 @@ Shelves Labs builds plugins for the Steam gaming UI, a host to run them in, and 
 | `host` | The contract between a host and its plugins |
 | `formats` | The ports a format extension implements |
 | `ui` | Optional design tokens, CSS and React primitives |
+| `steam` | Finds the Steam client's own components so `ui` can use them outside the hub |
 | `shps-core` | Rust building blocks for a multi-plugin host |
 | `shelveshub` | The hub: its service, the runtime it injects into Steam, and the installers |
 | `catalog` | The hub's signed default source |

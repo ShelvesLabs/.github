@@ -13,8 +13,8 @@ Shelves Labs builds plugins for the Steam gaming UI, a host to run them in, and 
 | `shps` | The spec, with JSON schemas and examples |
 | `host` | The contract between a host and its plugins |
 | `formats` | The ports a format extension implements |
-| `ui` | Optional design tokens, CSS and React primitives |
-| `steam` | Finds the Steam client's own components so `ui` can use them outside the hub |
+| `ui` | Optional design tokens, CSS and React components for plugins in the Steam client |
+| `game-criteria` | The fields, filters and sorts of games that the plugins share |
 | `shps-core` | Rust building blocks for a multi-plugin host |
 | `shelveshub` | The hub: its service, the runtime it injects into Steam, and the installers |
 | `catalog` | The hub's signed default source |
@@ -31,7 +31,6 @@ Shelves Labs builds plugins for the Steam gaming UI, a host to run them in, and 
 | `glance` | Glance: an editor for the performance overlay, with layouts per overlay level |
 | `mooring` | Mooring: games from other stores in the Steam library, each with the right button on its page |
 | `folio` | Folio: Library tabs you control with the gamepad |
-| `resolver` | The engine that turns a rule into a list of games |
 | `shelveslabs.github.io` | The organization site and the developer guides |
 | `.github` | This profile, the default community files and the shared workflows |
 

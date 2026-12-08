@@ -1,7 +1,9 @@
 name: Enforce repository settings
 
-# Without the organization's GitHub App every step only warns. A scheduled run carries no
-# repository in its event, so the repository is read from the API.
+# Each step only warns when it cannot apply its settings, so one missing permission does not stop
+# the others; the job fails when no step applied anything. Without the organization's GitHub App
+# the steps get the default token, which only reads. A scheduled run carries no repository in its
+# event, so the repository is read from the API.
 
 on:
   workflow_call:
@@ -28,7 +30,6 @@ permissions: {}
 jobs:
   enforce:
     runs-on: ubuntu-latest
-    continue-on-error: true
     env:
       REQUIRED_CHECKS: ${{ inputs.required-checks }}
       EXTRA_LABELS: ${{ inputs.extra-labels }}
@@ -66,6 +67,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Squash merge only, delete branch on merge, no Discussions
+        id: merge
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           github-token: ${{ steps.app.outputs.token || github.token }}
@@ -93,11 +95,13 @@ jobs:
                 await github.rest.repos.update({ owner, repo, ...updates });
                 core.info('Updated merge settings: ' + JSON.stringify(updates));
               }
+              core.setOutput('applied', true);
             } catch (e) {
               core.warning('Could not update merge settings: ' + e.message);
             }
 
       - name: Security features (private reporting, alerts, secret scanning)
+        id: security
         env:
           IS_PUBLIC: ${{ steps.visibility.outputs.public }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -128,12 +132,14 @@ jobs:
               try {
                 await run();
                 core.info(`Ensured ${name}.`);
+                core.setOutput('applied', true);
               } catch (e) {
                 core.warning(`Could not ensure ${name}: ${e.message}`);
               }
             }
 
       - name: Sync labels
+        id: labels
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           github-token: ${{ steps.app.outputs.token || github.token }}
@@ -190,11 +196,13 @@ jobs:
                 await github.rest.issues.deleteLabel({ owner, repo, name });
                 core.info(`Deleted replaced default label: ${name}`);
               }
+              core.setOutput('applied', true);
             } catch (e) {
               core.warning('Could not sync labels: ' + e.message);
             }
 
       - name: Branch protection on the default branch
+        id: branch
         if: steps.visibility.outputs.public == 'true'
         env:
           DEFAULT_BRANCH: ${{ steps.visibility.outputs.default-branch }}
@@ -222,11 +230,13 @@ jobs:
                 required_linear_history: true,
               });
               core.info(`Branch protection for ${branch} ensured (checks: ${contexts.join(', ') || 'none'}).`);
+              core.setOutput('applied', true);
             } catch (e) {
               core.warning('Could not update branch protection: ' + e.message);
             }
 
       - name: Protection on the release branches (release/*)
+        id: releases
         if: steps.visibility.outputs.public == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
@@ -284,6 +294,16 @@ jobs:
                 await github.request('POST /repos/{owner}/{repo}/rulesets', { owner, repo, ...ruleset });
                 core.info(`Ruleset "${name}" created (checks: ${contexts.join(', ') || 'none'}).`);
               }
+              core.setOutput('applied', true);
             } catch (e) {
               core.warning('Could not update the release branch ruleset: ' + e.message);
             }
+
+      - name: Fail when nothing was applied
+        if: >-
+          steps.merge.outputs.applied != 'true' && steps.security.outputs.applied != 'true' &&
+          steps.labels.outputs.applied != 'true' && steps.branch.outputs.applied != 'true' &&
+          steps.releases.outputs.applied != 'true'
+        run: |
+          echo "::error::No setting could be applied; the warnings above say why."
+          exit 1

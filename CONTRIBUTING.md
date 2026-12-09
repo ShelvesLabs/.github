@@ -22,16 +22,10 @@ Everything committed is in English. Comments say why, not what. Don't turn off a
 
 Prefer no new runtime dependency, and explain any you add. Its license, and those of everything it pulls in, must be one of `MIT`, `MIT-0`, `ISC`, `0BSD`, `BSD-2-Clause`, `BSD-3-Clause`, `Apache-2.0`, `CC0-1.0`, `Zlib`, `Unicode-3.0`, `BlueOak-1.0.0`, `PSF-2.0`, `Python-2.0`, `BSL-1.0` or `CDLA-Permissive-2.0`; `CC-BY-4.0` is accepted only for packages that ship data. The compliance workflow checks JS production dependencies, the runtime dependencies in a Python `uv.lock` and Rust crates against this list. An approved exception goes in the repository's `.github/license-exceptions.json`, one entry per package, with its exact version or `*`, after a maintainer agrees in an issue.
 
-The repositories stay apart on purpose:
-
-- `host` depends on nothing in the family, and `ui` never imports `host`.
-- The hub knows plugins only through `host` and their manifests.
-- `deck-shelves-core` never depends on a host, the hub or the Steam client, and only Deck Shelves and the plugins that extend it depend on `@deck-shelves/api`.
-- Plugins depend on `host`, `ui` and `@deck-shelves/api`; `plugin-sdk`, `dev-host` and `conformance` are dev dependencies only.
-- No cycles: when a package needs a few types of another, it declares a small local interface.
+Keep the repositories apart: no cycles between them, and when a package needs a few types of another, it declares a small local interface.
 
 ## Code from elsewhere
 
-Third-party code comes in only under a compatible license, with its notice kept, and the pull request says where it came from. A known technique is reimplemented, not copied. Code written for, or depending on, other parties that change the client is not accepted. Format extensions are allowed: extensions for real plugin formats are third-party work and live outside the organization, and the repositories hold only an example and a test provider for made-up formats.
+Third-party code comes in only under a compatible license, with its notice kept, and the pull request says where it came from. A known technique is reimplemented, not copied.
 
 Your contribution is licensed under the repository's `LICENSE`. Commits need no sign-off.

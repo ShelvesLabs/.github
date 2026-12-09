@@ -8,7 +8,7 @@ body:
       value: |
         **Before submitting:** search the existing issues, and update to the latest release if you can.
         Security problems must not be reported here: see the security policy (Security > Advisories > Report a vulnerability).
-        Third-party plugins and format extensions are never supported here. If the problem comes from one of them, report it to its author.
+        Third-party software is never supported here. If the problem comes from it, report it to its author.
 
   - type: textarea
     id: description
@@ -33,22 +33,10 @@ body:
       label: Steps to reproduce
       placeholder: |
         1. Start Steam
-        2. Open the Quick Access menu
+        2. Open the page
         3. See error
     validations:
       required: true
-
-  - type: dropdown
-    id: host
-    attributes:
-      label: Plugin host
-      description: How the plugin runs on your device. Leave it empty for a package, tool or website.
-      options:
-        - ShelvesHub
-        - ShelvesHub, plugin through an extension
-        - Not sure
-    validations:
-      required: false
 
   - type: dropdown
     id: os
@@ -91,12 +79,10 @@ body:
     attributes:
       label: Versions
       description: |
-        Every family project involved and any format extension in use, with the version each one shows, plus the Steam client build and channel.
+        Every project involved, with the version each one shows, plus the Steam client build and channel.
         For a package, give the version from your lockfile.
       placeholder: |
-        Deck Shelves: <version>
-        ShelvesHub: <version>
-        Format extension (if any): <name and version>
+        Project: <name and version>
         Package (if any): <name and version from your lockfile>
         Steam client: <build number>, Stable or Beta
     validations:
@@ -117,6 +103,6 @@ body:
     id: context
     attributes:
       label: Additional context
-      description: Logs, screenshots, other installed plugins, or anything else useful.
+      description: Logs, screenshots, other installed software, or anything else useful.
     validations:
       required: false

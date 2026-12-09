@@ -1,7 +1,8 @@
 name: Release npm package
 
-# The build job installs, runs the package scripts and packs with a read-only token. The publish
-# job takes that tarball as it is, attests and publishes it and creates the GitHub release, and
+# The build job installs, runs the package scripts, packs with a read-only token and writes the
+# tarball's CycloneDX SBOM and the checksums. The publish job takes that tarball as it is, attests
+# and publishes it and creates the GitHub release with the tarball, the SBOM and the checksums, and
 # installs nothing, so no dependency code runs next to the publishing credentials.
 # Everything that can fail because of the code or the configuration runs before `npm publish`,
 # which cannot be undone; a run that failed before it is re-run as it is. If the GitHub release
@@ -222,6 +223,8 @@ jobs:
             [ ! -e "${OUT}/${name}" ] || { echo "::error::Two release files are named ${name}."; exit 1; }
             cp "$asset" "${OUT}/${name}"
           done
+          # Production dependencies only, as the tarball's users get them.
+          npm sbom --sbom-format cyclonedx --omit dev > "${OUT}/${TARBALL%.tgz}.cdx.json"
           # Checksums of everything the GitHub release carries.
           (cd "$OUT" && sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS" && mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS)
           cat "$OUT/SHA256SUMS"

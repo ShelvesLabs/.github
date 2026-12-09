@@ -2,8 +2,8 @@ name: Prepare release
 
 # Only X.Y.Z, X.Y.0-beta.N and X.Y.0-rc.N are cut: a draft is never published, so a contract in
 # draft is first cut as a release candidate or final. `manifest: node` runs `npm version`, which
-# also runs the package's `version` script; a plugin whose shps.json repeats the version keeps it in
-# step there.
+# also runs the package's `version` script; a package whose other files repeat the version keeps
+# them in step there.
 
 on:
   workflow_call:

@@ -7,7 +7,7 @@ body:
       value: |
         **Before submitting:** check if a similar request already exists.
         Requests are welcome, but there is no promise that a request will be built or when.
-        Third-party plugins and format extensions are never supported here: ask their authors for features in them.
+        Third-party software is never supported here: ask its authors for features in it.
 
   - type: textarea
     id: problem

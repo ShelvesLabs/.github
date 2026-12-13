@@ -6,7 +6,6 @@ Shelves Labs builds open-source tools for the Steam gaming UI and the packages t
 
 | Repository | What it is |
 |---|---|
-| `game-criteria` | The fields, filters and sorts of games, ready to use with a rule resolver |
 | `.github` | This profile, the default community files and the shared workflows |
 
 The `LICENSE` file in each repository is the one that counts.

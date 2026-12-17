@@ -223,8 +223,17 @@ jobs:
             [ ! -e "${OUT}/${name}" ] || { echo "::error::Two release files are named ${name}."; exit 1; }
             cp "$asset" "${OUT}/${name}"
           done
-          # Production dependencies only, as the tarball's users get them.
-          npm sbom --sbom-format cyclonedx --omit dev > "${OUT}/${TARBALL%.tgz}.cdx.json"
+          # Production dependencies only, as the tarball's users get them: resolved from the registry for a
+          # copy of the tarball, since npm cannot read the links and dev tools of the pnpm tree here.
+          SBOM_DIR="$RUNNER_TEMP/sbom/${GITHUB_REPOSITORY#*/}"
+          mkdir -p "$SBOM_DIR"
+          tar -xzf "${OUT}/${TARBALL}" -C "$SBOM_DIR" --strip-components=1
+          (
+            cd "$SBOM_DIR"
+            npm pkg delete devDependencies
+            npm install --package-lock-only --omit dev --legacy-peer-deps --ignore-scripts --no-audit --no-fund >&2
+            npm sbom --package-lock-only --omit dev --legacy-peer-deps --sbom-format cyclonedx
+          ) > "${OUT}/${TARBALL%.tgz}.cdx.json"
           # Checksums of everything the GitHub release carries.
           (cd "$OUT" && sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS" && mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS)
           cat "$OUT/SHA256SUMS"

@@ -6,7 +6,7 @@ name: Enforce repository settings
 # ruleset) fails the job too, once every step has run; a private one only warns, as most of them
 # are not offered there. Without the organization's GitHub App the steps get the default token,
 # which only reads. A scheduled run carries no repository in its event, so the repository is read
-# from the API.
+# from the API. With `dry-run` it only reads the current settings and prints what would change.
 
 on:
   workflow_call:
@@ -23,6 +23,10 @@ on:
         description: Client ID of the organization's GitHub App; empty leaves every step on the default token, which only reads.
         type: string
         default: ""
+      dry-run:
+        description: Read the current settings and print what would change; change nothing.
+        type: boolean
+        default: false
     secrets:
       app-private-key:
         description: Private key of that GitHub App.
@@ -36,6 +40,7 @@ jobs:
     env:
       REQUIRED_CHECKS: ${{ inputs.required-checks }}
       EXTRA_LABELS: ${{ inputs.extra-labels }}
+      DRY_RUN: ${{ inputs.dry-run }}
     steps:
       - name: Repository name
         id: repo
@@ -76,6 +81,7 @@ jobs:
           github-token: ${{ steps.app.outputs.token || github.token }}
           script: |
             const { owner, repo } = context.repo;
+            const dryRun = process.env.DRY_RUN === 'true';
             try {
               const { data: current } = await github.rest.repos.get({ owner, repo });
               const wanted = {
@@ -94,13 +100,15 @@ jobs:
               );
               if (Object.keys(updates).length === 0) {
                 core.info('Merge settings already configured.');
+              } else if (dryRun) {
+                core.notice('Would update merge settings: ' + JSON.stringify(updates));
               } else {
                 await github.rest.repos.update({ owner, repo, ...updates });
                 core.info('Updated merge settings: ' + JSON.stringify(updates));
               }
               core.setOutput('applied', true);
             } catch (e) {
-              core.warning('Could not update merge settings: ' + e.message);
+              core.warning('Could not read or update merge settings: ' + e.message);
             }
 
       - name: Security features (private reporting, alerts, secret scanning)
@@ -114,27 +122,74 @@ jobs:
             const { owner, repo } = context.repo;
             const isPublic = process.env.IS_PUBLIC === 'true';
             const publicOnly = new Set(['private vulnerability reporting', 'secret scanning + push protection']);
+            const dryRun = process.env.DRY_RUN === 'true';
+            // Each entry reads the current state (true, false or null when it cannot tell) and turns it on.
             const steps = [
-              ['private vulnerability reporting', () => github.request('PUT /repos/{owner}/{repo}/private-vulnerability-reporting', { owner, repo })],
-              ['vulnerability alerts', () => github.request('PUT /repos/{owner}/{repo}/vulnerability-alerts', { owner, repo })],
-              ['Dependabot security updates', () => github.request('PUT /repos/{owner}/{repo}/automated-security-fixes', { owner, repo })],
-              ['secret scanning + push protection', () => github.rest.repos.update({
-                owner,
-                repo,
-                security_and_analysis: {
-                  secret_scanning: { status: 'enabled' },
-                  secret_scanning_push_protection: { status: 'enabled' },
+              [
+                'private vulnerability reporting',
+                async () => (await github.request('GET /repos/{owner}/{repo}/private-vulnerability-reporting', { owner, repo })).data.enabled === true,
+                () => github.request('PUT /repos/{owner}/{repo}/private-vulnerability-reporting', { owner, repo }),
+              ],
+              [
+                'vulnerability alerts',
+                async () => {
+                  try {
+                    await github.request('GET /repos/{owner}/{repo}/vulnerability-alerts', { owner, repo });
+                    return true;
+                  } catch (e) {
+                    if (e.status === 404) return false;
+                    throw e;
+                  }
                 },
-              })],
+                () => github.request('PUT /repos/{owner}/{repo}/vulnerability-alerts', { owner, repo }),
+              ],
+              [
+                'Dependabot security updates',
+                async () => (await github.request('GET /repos/{owner}/{repo}/automated-security-fixes', { owner, repo })).data.enabled === true,
+                () => github.request('PUT /repos/{owner}/{repo}/automated-security-fixes', { owner, repo }),
+              ],
+              [
+                'secret scanning + push protection',
+                async () => {
+                  const { data } = await github.rest.repos.get({ owner, repo });
+                  const sa = data.security_and_analysis;
+                  if (!sa) return null;
+                  return sa.secret_scanning?.status === 'enabled' && sa.secret_scanning_push_protection?.status === 'enabled';
+                },
+                () => github.rest.repos.update({
+                  owner,
+                  repo,
+                  security_and_analysis: {
+                    secret_scanning: { status: 'enabled' },
+                    secret_scanning_push_protection: { status: 'enabled' },
+                  },
+                }),
+              ],
             ];
             const missing = [];
-            for (const [name, run] of steps) {
+            for (const [name, read, turnOn] of steps) {
               if (!isPublic && publicOnly.has(name)) {
                 core.notice(`Skipped ${name}: not available for this repository.`);
                 continue;
               }
+              let on = null;
               try {
-                await run();
+                on = await read();
+              } catch (e) {
+                core.warning(`Could not read ${name}: ${e.message}`);
+              }
+              if (dryRun) {
+                core.notice(`${name}: ${on === true ? 'on' : on === false ? 'off, would turn on' : 'unknown'}.`);
+                if (on !== null) core.setOutput('applied', true);
+                continue;
+              }
+              if (on === true) {
+                core.info(`${name} already on.`);
+                core.setOutput('applied', true);
+                continue;
+              }
+              try {
+                await turnOn();
                 core.info(`Ensured ${name}.`);
                 core.setOutput('applied', true);
               } catch (e) {
@@ -151,6 +206,7 @@ jobs:
           github-token: ${{ steps.app.outputs.token || github.token }}
           script: |
             const { owner, repo } = context.repo;
+            const dryRun = process.env.DRY_RUN === 'true';
             const required = [
               { name: "type::bug",         color: "d73a4a", description: "Something isn't working" },
               { name: "type::feature",     color: "0E8A16", description: "New feature or request" },
@@ -186,23 +242,24 @@ jobs:
             try {
               const existing = await github.paginate(github.rest.issues.listLabelsForRepo, { owner, repo, per_page: 100 });
               const byName = new Map(existing.map(l => [l.name, l]));
+              const say = dryRun ? core.notice : core.info;
               for (const label of [...required, ...extra]) {
                 const cur = byName.get(label.name);
                 if (!cur) {
-                  await github.rest.issues.createLabel({ owner, repo, ...label });
-                  core.info(`Created label: ${label.name}`);
+                  if (!dryRun) await github.rest.issues.createLabel({ owner, repo, ...label });
+                  say(`${dryRun ? 'Would create' : 'Created'} label: ${label.name}`);
                 } else if (cur.color.toLowerCase() !== label.color.toLowerCase() || cur.description !== label.description) {
-                  await github.rest.issues.updateLabel({ owner, repo, ...label });
-                  core.info(`Updated label: ${label.name}`);
+                  if (!dryRun) await github.rest.issues.updateLabel({ owner, repo, ...label });
+                  say(`${dryRun ? 'Would update' : 'Updated'} label: ${label.name}`);
                 }
               }
               for (const name of replacedDefaults.filter(n => byName.has(n))) {
-                await github.rest.issues.deleteLabel({ owner, repo, name });
-                core.info(`Deleted replaced default label: ${name}`);
+                if (!dryRun) await github.rest.issues.deleteLabel({ owner, repo, name });
+                say(`${dryRun ? 'Would delete' : 'Deleted'} replaced default label: ${name}`);
               }
               core.setOutput('applied', true);
             } catch (e) {
-              core.warning('Could not sync labels: ' + e.message);
+              core.warning('Could not read or sync labels: ' + e.message);
             }
 
       - name: Branch protection on the default branch
@@ -216,8 +273,28 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const branch = process.env.DEFAULT_BRANCH || 'main';
+            const dryRun = process.env.DRY_RUN === 'true';
             const contexts = (process.env.REQUIRED_CHECKS || '')
               .split(',').map(s => s.trim()).filter(Boolean);
+            if (dryRun) {
+              try {
+                const { data } = await github.rest.repos.getBranchProtection({ owner, repo, branch });
+                const now = data.required_status_checks?.contexts ?? [];
+                const reviews = data.required_pull_request_reviews;
+                core.notice(`${branch} now requires the checks: ${now.join(', ') || 'none'}; this would set: ${contexts.join(', ') || 'none'}.`);
+                core.notice(`${branch} now requires reviews: ${reviews ? reviews.required_approving_review_count + ' approval(s)' : 'no'}; this would set: no.`);
+                core.notice(`${branch} now enforces the rules on admins: ${data.enforce_admins?.enabled === true}; this would set: false.`);
+                core.setOutput('applied', true);
+              } catch (e) {
+                if (e.status === 404) {
+                  core.notice(`${branch} has no branch protection; this would add it with the checks: ${contexts.join(', ') || 'none'}.`);
+                  core.setOutput('applied', true);
+                } else {
+                  core.warning('Could not read the branch protection: ' + e.message);
+                }
+              }
+              return;
+            }
             // Admins can still bypass; this only blocks accidental merges
             // of pull requests whose required checks are not green.
             try {
@@ -249,6 +326,7 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const name = 'release branches';
+            const dryRun = process.env.DRY_RUN === 'true';
             const contexts = (process.env.REQUIRED_CHECKS || '')
               .split(',').map(s => s.trim()).filter(Boolean);
             // A ruleset covers every `release/X.Y` branch, including the ones created
@@ -287,7 +365,10 @@ jobs:
                 per_page: 100,
               });
               const current = existing.find(r => r.name === name && r.source_type === 'Repository');
-              if (current) {
+              if (dryRun) {
+                const others = existing.filter(r => r !== current).map(r => r.name);
+                core.notice(`Ruleset "${name}" ${current ? 'exists and would be updated' : 'would be created'} (checks: ${contexts.join(', ') || 'none'}). Other rulesets, left as they are: ${others.join(', ') || 'none'}.`);
+              } else if (current) {
                 await github.request('PUT /repos/{owner}/{repo}/rulesets/{ruleset_id}', {
                   owner,
                   repo,
@@ -301,7 +382,7 @@ jobs:
               }
               core.setOutput('applied', true);
             } catch (e) {
-              core.warning('Could not update the release branch ruleset: ' + e.message);
+              core.warning('Could not read or update the release branch ruleset: ' + e.message);
               core.setOutput('missing', 'the release branches ruleset');
             }
 
@@ -311,7 +392,7 @@ jobs:
           steps.labels.outputs.applied != 'true' && steps.branch.outputs.applied != 'true' &&
           steps.releases.outputs.applied != 'true'
         run: |
-          echo "::error::No setting could be applied; the warnings above say why."
+          echo "::error::No setting could be read or applied; the warnings above say why."
           exit 1
 
       - name: Fail when a protection did not apply in a public repository

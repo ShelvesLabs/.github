@@ -18,7 +18,7 @@ concurrency:
 # `compliance / validate`.
 jobs:
   ci:
-    uses: shelveslabs/.github/.github/workflows/node-package.yml@main
+    uses: shelveslabs/.github/.github/workflows/node-package.yml@v1.0.0
     with:
       # A package that publishes support for Node 24 tests it too: '["24", "26"]'.
       node-versions: '["26"]'
@@ -33,12 +33,12 @@ jobs:
       app-private-key: ${{ secrets.ORG_BOT_PRIVATE_KEY }}
 
   compliance:
-    uses: shelveslabs/.github/.github/workflows/compliance.yml@main
+    uses: shelveslabs/.github/.github/workflows/compliance.yml@v1.0.0
 
   # Not required. macOS and Windows, on the runs the condition below allows and by hand.
   cross-os:
     if: github.event.repository.visibility == 'public' || github.event_name == 'workflow_dispatch'
-    uses: shelveslabs/.github/.github/workflows/node-package.yml@main
+    uses: shelveslabs/.github/.github/workflows/node-package.yml@v1.0.0
     with:
       os: '["macos-latest", "windows-latest"]'
       siblings: ""

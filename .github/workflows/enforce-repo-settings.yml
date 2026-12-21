@@ -1,9 +1,12 @@
 name: Enforce repository settings
 
 # Each step only warns when it cannot apply its settings, so one missing permission does not stop
-# the others; the job fails when no step applied anything. Without the organization's GitHub App
-# the steps get the default token, which only reads. A scheduled run carries no repository in its
-# event, so the repository is read from the API.
+# the others; the job fails when no step applied anything. In a public repository a protection
+# that did not apply (a security feature, the default branch's protection, the release branches'
+# ruleset) fails the job too, once every step has run; a private one only warns, as most of them
+# are not offered there. Without the organization's GitHub App the steps get the default token,
+# which only reads. A scheduled run carries no repository in its event, so the repository is read
+# from the API.
 
 on:
   workflow_call:
@@ -124,6 +127,7 @@ jobs:
                 },
               })],
             ];
+            const missing = [];
             for (const [name, run] of steps) {
               if (!isPublic && publicOnly.has(name)) {
                 core.notice(`Skipped ${name}: not available for this repository.`);
@@ -135,8 +139,10 @@ jobs:
                 core.setOutput('applied', true);
               } catch (e) {
                 core.warning(`Could not ensure ${name}: ${e.message}`);
+                missing.push(name);
               }
             }
+            core.setOutput('missing', missing.join(', '));
 
       - name: Sync labels
         id: labels
@@ -231,6 +237,7 @@ jobs:
               core.setOutput('applied', true);
             } catch (e) {
               core.warning('Could not update branch protection: ' + e.message);
+              core.setOutput('missing', `protection of ${branch}`);
             }
 
       - name: Protection on the release branches (release/*)
@@ -295,6 +302,7 @@ jobs:
               core.setOutput('applied', true);
             } catch (e) {
               core.warning('Could not update the release branch ruleset: ' + e.message);
+              core.setOutput('missing', 'the release branches ruleset');
             }
 
       - name: Fail when nothing was applied
@@ -304,4 +312,18 @@ jobs:
           steps.releases.outputs.applied != 'true'
         run: |
           echo "::error::No setting could be applied; the warnings above say why."
+          exit 1
+
+      - name: Fail when a protection did not apply in a public repository
+        if: >-
+          steps.visibility.outputs.public == 'true' &&
+          (steps.security.outputs.missing != '' || steps.branch.outputs.missing != '' ||
+          steps.releases.outputs.missing != '')
+        env:
+          SECURITY: ${{ steps.security.outputs.missing }}
+          BRANCH: ${{ steps.branch.outputs.missing }}
+          RELEASES: ${{ steps.releases.outputs.missing }}
+        run: |
+          missing=$(printf '%s\n' "$SECURITY" "$BRANCH" "$RELEASES" | sed '/^$/d' | paste -sd ';' - | sed 's/;/; /g')
+          echo "::error::Not applied in this public repository: ${missing}. The warnings above say why."
           exit 1

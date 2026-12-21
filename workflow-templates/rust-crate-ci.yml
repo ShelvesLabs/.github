@@ -18,12 +18,12 @@ concurrency:
 # `compliance / validate`.
 jobs:
   ci:
-    uses: shelveslabs/.github/.github/workflows/rust-crate.yml@main
+    uses: shelveslabs/.github/.github/workflows/rust-crate.yml@v1.0.0
     with:
       # Ubuntu always; macOS and Windows on the runs the condition allows, and by hand.
       os: ${{ (github.event.repository.visibility == 'public' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]' }}
 
   compliance:
-    uses: shelveslabs/.github/.github/workflows/compliance.yml@main
+    uses: shelveslabs/.github/.github/workflows/compliance.yml@v1.0.0
     with:
       rust: true

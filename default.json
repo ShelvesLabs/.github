@@ -48,12 +48,6 @@
       "enabled": false
     },
     {
-      "description": "Callers use this organization's reusable workflows and actions by branch (@main); they are not pinned to digests.",
-      "matchManagers": ["github-actions"],
-      "matchPackageNames": ["shelveslabs/.github"],
-      "pinDigests": false
-    },
-    {
       "description": "Skip major updates for overrides: they hold a line on purpose, such as brace-expansion@1.",
       "matchDepTypes": ["overrides", "pnpm.overrides", "pnpm-workspace.overrides"],
       "matchUpdateTypes": ["major"],

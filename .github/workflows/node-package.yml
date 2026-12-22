@@ -28,7 +28,7 @@ on:
         type: string
         default: "."
       siblings:
-        description: Organization repositories the package links as `link:../<repo>`, in build order, separated by spaces.
+        description: Organization repositories the package links as `link:../<repo>`, in build order, separated by spaces; `name@ref` takes a branch, a tag or a commit of one.
         type: string
         default: ""
       app-client-id:

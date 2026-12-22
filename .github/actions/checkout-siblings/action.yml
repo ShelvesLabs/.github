@@ -7,8 +7,10 @@ description: >-
 inputs:
   repositories:
     description: >-
-      Sibling repository names, separated by spaces, commas or new lines, in build order: a
-      repository is built after the ones it links to.
+      Sibling repositories, separated by spaces, commas or new lines, in build order: a repository
+      is built after the ones it links to. Each one is a name, or `name@ref` for a branch, a tag or
+      a full commit SHA. Without a ref, a sibling that has a branch named like the one the run is
+      for is cloned there (never a `release/*` branch); any other is cloned at its default branch.
     required: true
   app-client-id:
     description: Client ID of the organization's GitHub App; without it the clones are anonymous.
@@ -17,8 +19,13 @@ inputs:
     description: Private key of that GitHub App.
     default: ""
   build:
-    description: Run `pnpm install --frozen-lockfile` and `pnpm run build` in each sibling.
+    description: Run `pnpm install --frozen-lockfile --ignore-scripts` and `pnpm run build` in each sibling.
     default: "true"
+
+outputs:
+  commits:
+    description: The commit of each sibling, as `name@sha` separated by spaces.
+    value: ${{ steps.clone.outputs.commits }}
 
 runs:
   using: composite
@@ -31,12 +38,20 @@ runs:
       run: |
         set -euo pipefail -f
         names=()
-        for name in $(printf '%s\n' "$REPOSITORIES" | tr ',' ' '); do
+        siblings=()
+        for sibling in $(printf '%s\n' "$REPOSITORIES" | tr ',' ' '); do
+          name=${sibling%%@*}
           if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ || "$name" == "." || "$name" == ".." ]]; then
             echo "::error::Invalid repository name: ${name}"
             exit 1
           fi
+          # A ref that starts with a dash would reach git as an option.
+          if [[ "$sibling" == *@* && ! "${sibling#*@}" =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]*$ ]]; then
+            echo "::error::Invalid ref for ${name}: ${sibling#*@}"
+            exit 1
+          fi
           names+=("$name")
+          siblings+=("$sibling")
         done
         if [ "${#names[@]}" -eq 0 ]; then
           echo "::error::No sibling repository given."
@@ -45,10 +60,11 @@ runs:
         parent=$(cd "${GITHUB_WORKSPACE}/.." && pwd)
         {
           echo "names=${names[*]}"
+          echo "siblings=${siblings[*]}"
           echo "csv=$(IFS=,; echo "${names[*]}")"
           echo "parent=${parent}"
         } >> "$GITHUB_OUTPUT"
-        echo "Siblings: ${names[*]} (in ${parent})"
+        echo "Siblings: ${siblings[*]} (in ${parent})"
 
     - name: Create a GitHub App token
       id: app
@@ -62,13 +78,17 @@ runs:
         permission-contents: read
 
     - name: Clone the siblings
+      id: clone
       shell: bash
       env:
-        NAMES: ${{ steps.list.outputs.names }}
+        SIBLINGS: ${{ steps.list.outputs.siblings }}
         PARENT: ${{ steps.list.outputs.parent }}
         OWNER: ${{ github.repository_owner }}
         TOKEN: ${{ steps.app.outputs.token }}
         SERVER: ${{ github.server_url }}
+        BASE_REF: ${{ github.base_ref }}
+        REF_TYPE: ${{ github.ref_type }}
+        REF_NAME: ${{ github.ref_name }}
       run: |
         set -euo pipefail -f
         auth=()
@@ -80,17 +100,55 @@ runs:
         else
           echo "::notice::No GitHub App given; cloning anonymously."
         fi
-        for name in $NAMES; do
+
+        # The branch the run is for: the base of a pull request, else the branch it runs on.
+        branch="$BASE_REF"
+        if [ -z "$branch" ] && [ "$REF_TYPE" = "branch" ]; then
+          branch="$REF_NAME"
+        fi
+        # Release lines belong to each package, and a sibling's line of the same name is a coincidence.
+        case "$branch" in release/*) branch="" ;; esac
+
+        # Prints the ref to fetch for a sibling: the one given for it, else the run's branch when the
+        # `git ls-remote --heads` listing on standard input has it. Nothing means its default branch.
+        sibling_ref() {
+          local given=$1 branch=$2
+          if [ -n "$given" ]; then
+            echo "$given"
+          elif awk -v head="refs/heads/${branch}" '$2 == head { found = 1 } END { exit !found }'; then
+            echo "refs/heads/${branch}"
+          fi
+        }
+
+        commits=()
+        for sibling in $SIBLINGS; do
+          name=${sibling%%@*}
+          given=""
+          if [[ "$sibling" == *@* ]]; then given=${sibling#*@}; fi
           target="${PARENT}/${name}"
+          url="${SERVER}/${OWNER}/${name}.git"
           if [ -e "$target" ]; then
             echo "::error::${target} already exists; a sibling cannot share a name with this repository or another sibling."
             exit 1
           fi
           echo "::group::Clone ${OWNER}/${name}"
-          git ${auth[@]+"${auth[@]}"} clone --depth 1 --single-branch "${SERVER}/${OWNER}/${name}.git" "$target"
+          heads=""
+          if [ -z "$given" ] && [ -n "$branch" ]; then
+            heads=$(git ${auth[@]+"${auth[@]}"} ls-remote --heads "$url")
+          fi
+          ref=$(sibling_ref "$given" "$branch" <<< "$heads")
+          git init -q "$target"
+          git -C "$target" remote add origin "$url"
+          git ${auth[@]+"${auth[@]}"} -C "$target" fetch -q --depth 1 origin "${ref:-HEAD}"
+          git -C "$target" checkout -q --detach FETCH_HEAD
           git -C "$target" log -1 --format='%H %s'
           echo "::endgroup::"
+          sha=$(git -C "$target" rev-parse HEAD)
+          commits+=("${name}@${sha}")
+          from=${ref#refs/heads/}
+          echo "- Sibling \`${name}\` at \`${sha}\` (${from:-default branch})" >> "$GITHUB_STEP_SUMMARY"
         done
+        echo "commits=${commits[*]}" >> "$GITHUB_OUTPUT"
 
     - name: Build the siblings
       if: inputs.build == 'true'
@@ -102,6 +160,6 @@ runs:
         set -euo pipefail -f
         for name in $NAMES; do
           echo "::group::Build ${name}"
-          (cd "${PARENT}/${name}" && pnpm install --frozen-lockfile && pnpm run build)
+          (cd "${PARENT}/${name}" && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build)
           echo "::endgroup::"
         done

@@ -29,11 +29,11 @@ on:
         type: string
         default: ""
       siblings:
-        description: Organization repositories to clone next to the repository and build first, in build order, separated by spaces.
+        description: Organization repositories to clone next to the repository and build first, in build order, separated by spaces; `name@ref` takes a branch, a tag or a commit of one.
         type: string
         default: ""
       source-siblings:
-        description: Organization repositories to clone without building, for files the checks read.
+        description: Organization repositories to clone without building, for files the checks read; `name@ref` as in `siblings`.
         type: string
         default: ""
       app-client-id:

@@ -18,7 +18,7 @@ concurrency:
 # `compliance / validate`.
 jobs:
   ci:
-    uses: shelveslabs/.github/.github/workflows/node-package.yml@v1.0.0
+    uses: shelveslabs/.github/.github/workflows/node-package.yml@v1.3.0
     with:
       # A package that publishes support for Node 24 tests it too: '["24", "26"]'.
       node-versions: '["26"]'
@@ -26,7 +26,7 @@ jobs:
       # true for a published package: runs its `check:pack` script.
       pack-checks: false
       upload-tarball: true
-      # Repositories this package links as `link:../<repo>`, in build order.
+      # Repositories this package links as `link:../<repo>`, in build order; `name@ref` pins one.
       siblings: ""
       app-client-id: ${{ vars.ORG_BOT_CLIENT_ID }}
     secrets:
@@ -38,7 +38,7 @@ jobs:
   # Not required. macOS and Windows, on the runs the condition below allows and by hand.
   cross-os:
     if: github.event.repository.visibility == 'public' || github.event_name == 'workflow_dispatch'
-    uses: shelveslabs/.github/.github/workflows/node-package.yml@v1.0.0
+    uses: shelveslabs/.github/.github/workflows/node-package.yml@v1.3.0
     with:
       os: '["macos-latest", "windows-latest"]'
       siblings: ""

@@ -1,13 +1,16 @@
 name: Release npm package
 
-# The build job installs, runs the package scripts, packs with a read-only token and writes the
-# tarball's CycloneDX SBOM and the checksums. The publish job takes that tarball as it is, attests
-# and publishes it and creates the GitHub release with the tarball, the SBOM and the checksums, and
-# installs nothing, so no dependency code runs next to the publishing credentials.
+# The build job checks that the tag sits on a merged release pull request whose checks passed,
+# installs, runs the package scripts, packs with a read-only token and writes the tarball's
+# CycloneDX SBOM and the checksums. The publish job installs nothing, so no dependency code runs
+# next to the publishing credentials: it takes only the files whose SHA-256 the build job gave,
+# attests the tarball and verifies the attestation, stages the GitHub release as a draft with the
+# tarball, the SBOM and the checksums, publishes to npm and then publishes the release.
 # Everything that can fail because of the code or the configuration runs before `npm publish`,
-# which cannot be undone; a run that failed before it is re-run as it is. If the GitHub release
-# fails after it, create the release by hand from `npm pack <name>@<version>`.
-# The caller grants contents, id-token, attestations and artifact-metadata write.
+# which cannot be undone; a run that failed before it is re-run as it is. A run that fails after
+# it leaves the draft release with its files checked, to be published by hand.
+# The caller grants contents, id-token, attestations and artifact-metadata write, and
+# pull-requests and checks read.
 
 on:
   workflow_call:
@@ -20,6 +23,10 @@ on:
         description: Run the package's `check:pack` script before packing.
         type: boolean
         default: true
+      required-checks:
+        description: Checks the release pull request must have passed, separated by commas; empty requires none.
+        type: string
+        default: "ci / validate,compliance / validate"
       assets:
         description: Extra files the scripts write, attached to the GitHub release next to the tarball, separated by spaces.
         type: string
@@ -53,6 +60,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: read
+      checks: read
     defaults:
       run:
         shell: bash
@@ -63,7 +72,8 @@ jobs:
       dist-tag: ${{ steps.dist.outputs.tag }}
       latest: ${{ steps.dist.outputs.latest }}
       tarball: ${{ steps.pack.outputs.tarball }}
-      sha256: ${{ steps.pack.outputs.sha256 }}
+      sums: ${{ steps.pack.outputs.sums }}
+      siblings: ${{ steps.source-siblings.outputs.commits }} ${{ steps.siblings.outputs.commits }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,6 +107,35 @@ jobs:
             echo "tag=${GITHUB_REF_NAME}"
           } >> "$GITHUB_OUTPUT"
 
+      # A tag put anywhere else, or on a release whose checks did not pass, publishes nothing.
+      - name: Check the tag is on a merged release pull request whose checks passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          REQUIRED_CHECKS: ${{ inputs.required-checks }}
+        run: |
+          # Prepare release opens that pull request from release-prep/v<version>, into the default
+          # branch or into the version's release/X.Y line.
+          line="release/$(cut -d . -f 1,2 <<< "$VERSION")"
+          head=$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=closed&head=${GITHUB_REPOSITORY_OWNER}:release-prep/v${VERSION}" |
+            jq -r --arg commit "$GITHUB_SHA" --arg line "$line" '
+              [.[] | select(.merged_at != null and .merge_commit_sha == $commit
+                and (.base.ref == .base.repo.default_branch or .base.ref == $line))][0].head.sha // empty')
+          if [ -z "$head" ]; then
+            echo "::error::${GITHUB_REF_NAME} is not on the merge commit of the release-prep/v${VERSION} pull request. Run Prepare release for ${VERSION}, merge its pull request and tag that merge commit."
+            exit 1
+          fi
+          passed=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/commits/${head}/check-runs?per_page=100" \
+            --jq '.check_runs[] | select(.conclusion == "success") | .name')
+          missing=0
+          while IFS= read -r check; do
+            if ! grep -Fxq -- "$check" <<< "$passed"; then
+              echo "::error::The check \"${check}\" did not pass on the release pull request (${head})."
+              missing=1
+            fi
+          done < <(tr ',' '\n' <<< "$REQUIRED_CHECKS" | sed 's/^ *//; s/ *$//; /^$/d')
+          exit "$missing"
+
       - name: Choose the npm dist-tag
         id: dist
         env:
@@ -123,7 +162,7 @@ jobs:
           }
           const { "dist-tags": tags = {}, versions = {} } = response.ok ? await response.json() : {};
           if (versions[version]) {
-            console.log(`::error::${name}@${version} is already on npm, and a version is published once. If its GitHub release is missing, create it by hand.`);
+            console.log(`::error::${name}@${version} is already on npm, and a version is published once. If its GitHub release is still a draft, publish it with \`gh release edit v${version} --draft=false\`.`);
             process.exit(1);
           }
 
@@ -175,6 +214,7 @@ jobs:
           enable-cache: false
 
       - name: Checkout source sibling repositories
+        id: source-siblings
         if: inputs.source-siblings != ''
         uses: shelveslabs/.github/.github/actions/checkout-siblings@main
         with:
@@ -184,6 +224,7 @@ jobs:
           app-private-key: ${{ secrets.app-private-key }}
 
       - name: Checkout and build sibling repositories
+        id: siblings
         if: inputs.siblings != ''
         uses: shelveslabs/.github/.github/actions/checkout-siblings@main
         with:
@@ -237,9 +278,12 @@ jobs:
           # Checksums of everything the GitHub release carries.
           (cd "$OUT" && sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS" && mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS)
           cat "$OUT/SHA256SUMS"
+          # What the publish job may take: the release files, SHA256SUMS among them, and the notes.
           {
             echo "tarball=${TARBALL}"
-            echo "sha256=$(sha256sum "${OUT}/${TARBALL}" | cut -d ' ' -f 1)"
+            echo "sums<<SUMS"
+            (cd "$RUNNER_TEMP/release" && sha256sum -- notes.md files/*)
+            echo "SUMS"
           } >> "$GITHUB_OUTPUT"
 
       - name: Hand the release files to the publish job
@@ -281,14 +325,15 @@ jobs:
           name: release
           path: ${{ runner.temp }}/release
 
-      - name: Check the tarball is the one the build job packed
+      - name: Check the files are the ones the build job made
+        working-directory: ${{ runner.temp }}/release
         env:
-          TARBALL: ${{ needs.build.outputs.tarball }}
-          SHA256: ${{ needs.build.outputs.sha256 }}
+          SUMS: ${{ needs.build.outputs.sums }}
         run: |
-          ACTUAL=$(sha256sum "${RUNNER_TEMP}/release/files/${TARBALL}" | cut -d ' ' -f 1)
-          if [ "$ACTUAL" != "$SHA256" ]; then
-            echo "::error::${TARBALL} is not the tarball the build job packed."
+          sha256sum --check --strict <<< "$SUMS"
+          extra=$(comm -13 <(cut -c 67- <<< "$SUMS" | sort) <(find . -type f | cut -c 3- | sort))
+          if [ -n "$extra" ]; then
+            echo "::error::The build job did not make: ${extra//$'\n'/, }"
             exit 1
           fi
 
@@ -297,7 +342,26 @@ jobs:
         with:
           subject-path: ${{ runner.temp }}/release/files/${{ needs.build.outputs.tarball }}
 
-      # Minted before the publish, so a misconfigured app stops the release while nothing is out.
+      # Read back the way anyone can check it: signed by this workflow, for this repository, tag
+      # and commit. Check one by hand with `gh attestation verify <tarball> --repo <owner>/<repo>`.
+      - name: Verify the attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARBALL: ${{ needs.build.outputs.tarball }}
+        run: |
+          # A new attestation can take a moment to be served; a wrong one fails every time.
+          for attempt in 1 2 3; do
+            if gh attestation verify "$RUNNER_TEMP/release/files/$TARBALL" --repo "$GITHUB_REPOSITORY" \
+              --signer-repo shelveslabs/.github --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"; then
+              exit 0
+            fi
+            echo "Attempt ${attempt} did not verify."
+            sleep 10
+          done
+          echo "::error::The attestation of ${TARBALL} does not verify."
+          exit 1
+
+      # Minted before anything goes out, so a misconfigured app stops the release while nothing is out.
       - name: Token of the organization's GitHub App
         id: app
         if: inputs.app-client-id != ''
@@ -308,24 +372,82 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
 
-      - name: Publish to npm (trusted publishing)
-        env:
-          DIST_TAG: ${{ needs.build.outputs.dist-tag }}
-          TARBALL: ${{ needs.build.outputs.tarball }}
-        run: npm publish "${RUNNER_TEMP}/release/files/${TARBALL}" --provenance --access public --ignore-scripts --tag "$DIST_TAG"
-
-      - name: Create GitHub release
+      # A draft until npm has the package: nothing is public yet, and a published release keeps
+      # its files for good.
+      - name: Create the GitHub release as a draft
+        id: release
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           TAG: ${{ needs.build.outputs.tag }}
           NAME: ${{ needs.build.outputs.name }}
           VERSION: ${{ needs.build.outputs.version }}
-          LATEST: ${{ needs.build.outputs.latest }}
         run: |
-          ARGS=(--repo "$GITHUB_REPOSITORY" --title "${NAME} ${TAG}" --verify-tag --notes-file "$RUNNER_TEMP/release/notes.md")
+          ARGS=(--repo "$GITHUB_REPOSITORY" --title "${NAME} ${TAG}" --verify-tag --notes-file "$RUNNER_TEMP/release/notes.md" --draft)
           if [[ "$VERSION" == *-* ]]; then
             ARGS+=(--prerelease)
-          elif [ "$LATEST" != "true" ]; then
-            ARGS+=(--latest=false)
           fi
           gh release create "$TAG" "$RUNNER_TEMP"/release/files/* "${ARGS[@]}"
+          id=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
+            jq -r --arg tag "$TAG" '[.[] | select(.draft and .tag_name == $tag)][0].id // empty')
+          if [ -z "$id" ]; then
+            echo "::error::The draft release of ${TAG} is not in the list of releases."
+            exit 1
+          fi
+          echo "id=${id}" >> "$GITHUB_OUTPUT"
+
+      - name: Check the uploaded files
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+        run: |
+          uploaded=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            --jq '.assets[] | "\(.digest // "" | ltrimstr("sha256:"))  \(.name)"' | sort)
+          packed=$(cd "$RUNNER_TEMP/release/files" && sha256sum -- * | sort)
+          if [ "$uploaded" != "$packed" ]; then
+            echo "::error::The draft release does not hold the files the build job made."
+            diff <(echo "$packed") <(echo "$uploaded") || true
+            exit 1
+          fi
+
+      - name: Publish to npm (trusted publishing)
+        id: npm
+        env:
+          DIST_TAG: ${{ needs.build.outputs.dist-tag }}
+          TARBALL: ${{ needs.build.outputs.tarball }}
+        run: npm publish "${RUNNER_TEMP}/release/files/${TARBALL}" --provenance --access public --ignore-scripts --tag "$DIST_TAG"
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+          LATEST: ${{ needs.build.outputs.latest }}
+        run: gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" -F draft=false -f make_latest="$LATEST" > /dev/null
+
+      # Before npm has the package a run that stops leaves nothing behind; after it the draft
+      # stays, ready to publish with `gh release edit <tag> --draft=false`.
+      - name: Remove the draft of a release that stopped
+        if: (failure() || cancelled()) && steps.release.outputs.id != '' && steps.npm.outcome != 'success'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+        run: gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}"
+
+      - name: Summarize the release
+        env:
+          NAME: ${{ needs.build.outputs.name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          DIST_TAG: ${{ needs.build.outputs.dist-tag }}
+          SIBLINGS: ${{ needs.build.outputs.siblings }}
+        run: |
+          {
+            echo "### ${NAME} ${VERSION}"
+            echo
+            echo "On npm as \`${DIST_TAG}\`, from \`${GITHUB_SHA}\`."
+            for sibling in $SIBLINGS; do
+              echo "- Built with \`${sibling%%@*}\` at \`${sibling#*@}\`"
+            done
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/release/files/SHA256SUMS"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

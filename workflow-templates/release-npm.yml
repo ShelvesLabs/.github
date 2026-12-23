@@ -21,11 +21,15 @@ jobs:
       id-token: write
       attestations: write
       artifact-metadata: write
-    uses: shelveslabs/.github/.github/workflows/release-npm.yml@v1.0.0
+      pull-requests: read
+      checks: read
+    uses: shelveslabs/.github/.github/workflows/release-npm.yml@v1.3.0
     with:
       scripts: "check build"
       pack-checks: true
-      # Repositories this package links as `link:../<repo>`, in build order.
+      # The checks the release pull request must have passed, separated by commas.
+      required-checks: "ci / validate,compliance / validate"
+      # Repositories this package links as `link:../<repo>`, in build order; `name@ref` pins one.
       siblings: ""
       app-client-id: ${{ vars.ORG_BOT_CLIENT_ID }}
     secrets:

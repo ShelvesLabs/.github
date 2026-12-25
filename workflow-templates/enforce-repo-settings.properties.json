@@ -1,6 +1,6 @@
 {
   "name": "Shelves Labs: enforce repository settings",
-  "description": "Weekly settings as code: squash-only merges, security features, labels and branch protection with required checks.",
+  "description": "Weekly settings as code: squash-only merges, security features, labels and branch protection with required checks, and a read-only check of the tag ruleset, immutable releases and pull request approval by Actions.",
   "iconName": "octicon gear",
   "categories": ["Automation"]
 }

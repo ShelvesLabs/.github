@@ -47,9 +47,16 @@ on:
         description: Client ID of the organization's GitHub App, which reads the siblings and creates the GitHub release so that `release` events reach other workflows.
         type: string
         default: ""
+      environment:
+        description: Environment of the calling repository the publish job runs in, for a key kept there; empty runs it in none. The build job stays out of it, so private siblings need the key in the repository too.
+        type: string
+        default: ""
     secrets:
       app-private-key:
         description: Private key of that GitHub App.
+        required: false
+      ORG_BOT_PRIVATE_KEY:
+        description: The same key, under the name it has in `environment`; it wins over `app-private-key`.
         required: false
 
 permissions:
@@ -221,7 +228,7 @@ jobs:
           repositories: ${{ inputs.source-siblings }}
           build: "false"
           app-client-id: ${{ inputs.app-client-id }}
-          app-private-key: ${{ secrets.app-private-key }}
+          app-private-key: ${{ secrets.ORG_BOT_PRIVATE_KEY || secrets.app-private-key }}
 
       - name: Checkout and build sibling repositories
         id: siblings
@@ -230,7 +237,7 @@ jobs:
         with:
           repositories: ${{ inputs.siblings }}
           app-client-id: ${{ inputs.app-client-id }}
-          app-private-key: ${{ secrets.app-private-key }}
+          app-private-key: ${{ secrets.ORG_BOT_PRIVATE_KEY || secrets.app-private-key }}
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
@@ -297,6 +304,7 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
     permissions:
       contents: write
       id-token: write
@@ -368,7 +376,7 @@ jobs:
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ inputs.app-client-id }}
-          private-key: ${{ secrets.app-private-key }}
+          private-key: ${{ secrets.ORG_BOT_PRIVATE_KEY || secrets.app-private-key }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
 

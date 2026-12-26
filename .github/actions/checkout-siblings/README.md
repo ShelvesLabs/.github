@@ -31,6 +31,6 @@ One App serves every workflow that needs more than the default token: this actio
 
 1. Organization settings → Developer settings → GitHub Apps → New GitHub App. Turn off the webhook and set the repository permissions **Administration**, **Contents**, **Issues** and **Pull requests** to read and write. Allow installation only on this account.
 2. Note the **Client ID**, generate a private key and install the App on all repositories of the organization.
-3. Store the variable `ORG_BOT_CLIENT_ID` and the secret `ORG_BOT_PRIVATE_KEY` (the whole `.pem`), then delete the local `.pem`. Where organization secrets and variables don't reach a repository, set both in the repository (`gh secret set` and `gh variable set` with `--repo`).
+3. Store the variable `ORG_BOT_CLIENT_ID` and the secret `ORG_BOT_PRIVATE_KEY` (the whole `.pem`), then delete the local `.pem`. Where organization secrets and variables don't reach a repository, set both in the repository (`gh secret set` and `gh variable set` with `--repo`). A public repository can keep the key for its release and settings jobs in an environment open only to `main` and the `v*` tags (`gh secret set --env`), and pass its name as `environment` to those workflows.
 
 If the other repositories can't use this repository's actions and workflows, set Settings → Actions → General → Access to "Accessible from repositories in the organization".

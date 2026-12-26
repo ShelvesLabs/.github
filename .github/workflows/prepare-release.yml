@@ -24,9 +24,16 @@ on:
         description: Client ID of the organization's GitHub App, which opens the pull request (one opened with the default token starts no workflows).
         type: string
         default: ""
+      environment:
+        description: Environment of the calling repository the prepare job runs in, for a key kept there; empty runs it in none.
+        type: string
+        default: ""
     secrets:
       app-private-key:
         description: Private key of that GitHub App.
+        required: false
+      ORG_BOT_PRIVATE_KEY:
+        description: The same key, under the name it has in `environment`; it wins over `app-private-key`.
         required: false
 
 permissions:
@@ -35,6 +42,7 @@ permissions:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
     defaults:
       run:
         shell: bash
@@ -45,7 +53,7 @@ jobs:
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ inputs.app-client-id }}
-          private-key: ${{ secrets.app-private-key }}
+          private-key: ${{ secrets.ORG_BOT_PRIVATE_KEY || secrets.app-private-key }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
           permission-pull-requests: write
@@ -55,7 +63,7 @@ jobs:
         env:
           HAS_TOKEN: ${{ steps.app.outputs.token != '' }}
         run: |
-          [ "$HAS_TOKEN" = "true" ] || { echo "::error::Pass app-client-id and app-private-key"; exit 1; }
+          [ "$HAS_TOKEN" = "true" ] || { echo "::error::Pass app-client-id and the key of the GitHub App"; exit 1; }
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

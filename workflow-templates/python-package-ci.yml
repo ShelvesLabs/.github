@@ -18,7 +18,7 @@ concurrency:
 # `compliance / validate`.
 jobs:
   ci:
-    uses: shelveslabs/.github/.github/workflows/python-package.yml@v1.0.0
+    uses: shelveslabs/.github/.github/workflows/python-package.yml@a4825fad2d821baaf5a257180d5e27bc68ce5d7e # v1.2.0
     with:
       python-versions: '["3.11", "3.12", "3.13", "3.14", "3.15"]'
       commands: |
@@ -27,4 +27,4 @@ jobs:
         uv run ruff format --check
 
   compliance:
-    uses: shelveslabs/.github/.github/workflows/compliance.yml@v1.0.0
+    uses: shelveslabs/.github/.github/workflows/compliance.yml@a4825fad2d821baaf5a257180d5e27bc68ce5d7e # v1.2.0

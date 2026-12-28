@@ -13,4 +13,4 @@ concurrency:
 
 jobs:
   pr-title:
-    uses: shelveslabs/.github/.github/workflows/pr-title.yml@v1.0.0
+    uses: shelveslabs/.github/.github/workflows/pr-title.yml@a4825fad2d821baaf5a257180d5e27bc68ce5d7e # v1.2.0

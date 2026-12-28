@@ -76,7 +76,7 @@ jobs:
 
       - name: Checkout and build sibling repositories
         if: inputs.siblings != ''
-        uses: shelveslabs/.github/.github/actions/checkout-siblings@main
+        uses: shelveslabs/.github/.github/actions/checkout-siblings@a4825fad2d821baaf5a257180d5e27bc68ce5d7e # main
         with:
           repositories: ${{ inputs.siblings }}
           app-client-id: ${{ inputs.app-client-id }}

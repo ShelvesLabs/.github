@@ -1,6 +1,6 @@
 {
   "name": "Shelves Labs: npm release",
-  "description": "On a version tag: check and pack once with a read-only token, then attest and publish that tarball with npm trusted publishing and attach it and its checksums to a GitHub release whose body is the CHANGELOG.md section.",
+  "description": "On the version tag of a merged release pull request: check and pack once with a read-only token, then attest and publish that tarball with npm trusted publishing and attach it, its SBOM and the checksums to a GitHub release whose body is the CHANGELOG.md section.",
   "iconName": "octicon rocket",
   "categories": ["TypeScript", "JavaScript", "Deployment"],
   "filePatterns": ["package.json$"]

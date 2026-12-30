@@ -8,8 +8,9 @@ inputs:
   repositories:
     description: >-
       Sibling repositories, separated by spaces, commas or new lines, in build order: a repository
-      is built after the ones it links to. Each one is a name, or `name@ref` for a branch, a tag or
-      a full commit SHA. Without a ref, a sibling that has a branch named like the one the run is
+      is built after the ones it links to. Each one is a name in this organization or `owner/name`
+      for a public repository of another, either with `@ref` for a branch, a tag or a full commit
+      SHA. It is cloned as `../<name>`. Without a ref, a sibling that has a branch named like the one the run is
       for is cloned there (never a `release/*` branch); any other is cloned at its default branch.
     required: true
   app-client-id:
@@ -24,7 +25,7 @@ inputs:
 
 outputs:
   commits:
-    description: The commit of each sibling, as `name@sha` separated by spaces.
+    description: The commit of each sibling, as `name@sha` (`owner/name@sha` for another organization's) separated by spaces.
     value: ${{ steps.clone.outputs.commits }}
 
 runs:
@@ -35,23 +36,38 @@ runs:
       shell: bash
       env:
         REPOSITORIES: ${{ inputs.repositories }}
+        OWNER: ${{ github.repository_owner }}
       run: |
         set -euo pipefail -f
+        lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+        here=$(lower "$OWNER")
         names=()
         siblings=()
+        own=()
         for sibling in $(printf '%s\n' "$REPOSITORIES" | tr ',' ' '); do
-          name=${sibling%%@*}
+          repo=${sibling%%@*}
+          ref=${sibling:${#repo}}
+          name=${repo#*/}
+          if [[ "$repo" == */* ]]; then
+            owner=${repo%%/*}
+            if [[ ! "$owner" =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then
+              echo "::error::Invalid owner in ${repo}"
+              exit 1
+            fi
+            if [ "$(lower "$owner")" = "$here" ]; then repo=$name; fi
+          fi
           if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ || "$name" == "." || "$name" == ".." ]]; then
             echo "::error::Invalid repository name: ${name}"
             exit 1
           fi
           # A ref that starts with a dash would reach git as an option.
-          if [[ "$sibling" == *@* && ! "${sibling#*@}" =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]*$ ]]; then
-            echo "::error::Invalid ref for ${name}: ${sibling#*@}"
+          if [[ -n "$ref" && ! "${ref#@}" =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]*$ ]]; then
+            echo "::error::Invalid ref for ${repo}: ${ref#@}"
             exit 1
           fi
           names+=("$name")
-          siblings+=("$sibling")
+          siblings+=("${repo}${ref}")
+          if [ "$repo" = "$name" ]; then own+=("$name"); fi
         done
         if [ "${#names[@]}" -eq 0 ]; then
           echo "::error::No sibling repository given."
@@ -61,14 +77,14 @@ runs:
         {
           echo "names=${names[*]}"
           echo "siblings=${siblings[*]}"
-          echo "csv=$(IFS=,; echo "${names[*]}")"
+          echo "csv=$(IFS=,; echo "${own[*]-}")"
           echo "parent=${parent}"
         } >> "$GITHUB_OUTPUT"
         echo "Siblings: ${siblings[*]} (in ${parent})"
 
     - name: Create a GitHub App token
       id: app
-      if: inputs.app-client-id != '' && inputs.app-private-key != ''
+      if: inputs.app-client-id != '' && inputs.app-private-key != '' && steps.list.outputs.csv != ''
       uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
       with:
         client-id: ${{ inputs.app-client-id }}
@@ -122,31 +138,39 @@ runs:
 
         commits=()
         for sibling in $SIBLINGS; do
-          name=${sibling%%@*}
+          repo=${sibling%%@*}
+          name=${repo#*/}
+          owner=$OWNER
+          creds=(${auth[@]+"${auth[@]}"})
+          if [[ "$repo" == */* ]]; then
+            # The App's token reaches only this organization; another one's repository is cloned anonymously.
+            owner=${repo%%/*}
+            creds=()
+          fi
           given=""
           if [[ "$sibling" == *@* ]]; then given=${sibling#*@}; fi
           target="${PARENT}/${name}"
-          url="${SERVER}/${OWNER}/${name}.git"
+          url="${SERVER}/${owner}/${name}.git"
           if [ -e "$target" ]; then
             echo "::error::${target} already exists; a sibling cannot share a name with this repository or another sibling."
             exit 1
           fi
-          echo "::group::Clone ${OWNER}/${name}"
+          echo "::group::Clone ${owner}/${name}"
           heads=""
           if [ -z "$given" ] && [ -n "$branch" ]; then
-            heads=$(git ${auth[@]+"${auth[@]}"} ls-remote --heads "$url")
+            heads=$(git ${creds[@]+"${creds[@]}"} ls-remote --heads "$url")
           fi
           ref=$(sibling_ref "$given" "$branch" <<< "$heads")
           git init -q "$target"
           git -C "$target" remote add origin "$url"
-          git ${auth[@]+"${auth[@]}"} -C "$target" fetch -q --depth 1 origin "${ref:-HEAD}"
+          git ${creds[@]+"${creds[@]}"} -C "$target" fetch -q --depth 1 origin "${ref:-HEAD}"
           git -C "$target" checkout -q --detach FETCH_HEAD
           git -C "$target" log -1 --format='%H %s'
           echo "::endgroup::"
           sha=$(git -C "$target" rev-parse HEAD)
-          commits+=("${name}@${sha}")
+          commits+=("${repo}@${sha}")
           from=${ref#refs/heads/}
-          echo "- Sibling \`${name}\` at \`${sha}\` (${from:-default branch})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Sibling \`${repo}\` at \`${sha}\` (${from:-default branch})" >> "$GITHUB_STEP_SUMMARY"
         done
         echo "commits=${commits[*]}" >> "$GITHUB_OUTPUT"
 

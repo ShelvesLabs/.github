@@ -21,9 +21,15 @@ A sibling is a name, or `name@ref` to take a branch, a tag or a full commit SHA:
 repositories: host ui@next shps@v1.2.0 formats@3f2a9c41d0b7e5a86c1f4d2e9b0a7c5d3e1f6a84
 ```
 
+A public repository of another organization is written `owner/name`, with or without a ref, and is cloned as `../<name>` without the App's token, which reaches only this organization:
+
+```yaml
+repositories: open-gaming-tools/game-criteria data ui
+```
+
 A name alone follows the branch the run is for: the base branch of a pull request, otherwise the branch the run is on. A sibling that has a branch of that name is cloned there, so a pull request into `next` builds against the `next` of the siblings that have one; a sibling without it, and every sibling in a run on a tag or for a `release/*` branch, is cloned at its default branch. Write `data@release/0.1` to follow a sibling's release line.
 
-Each sibling is checked out at one commit, with no branch. The job summary names that commit, one line per sibling, and the `commits` output gives them as `name@sha` separated by spaces.
+Each sibling is checked out at one commit, with no branch. The job summary names that commit, one line per sibling, and the `commits` output gives them as `name@sha` (`owner/name@sha` for another organization's) separated by spaces.
 
 ## The organization's GitHub App
 

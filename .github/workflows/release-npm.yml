@@ -395,8 +395,13 @@ jobs:
             ARGS+=(--prerelease)
           fi
           gh release create "$TAG" "$RUNNER_TEMP"/release/files/* "${ARGS[@]}"
-          id=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
-            jq -r --arg tag "$TAG" '[.[] | select(.draft and .tag_name == $tag)][0].id // empty')
+          # The list can take a few seconds to show a draft that was just created.
+          for attempt in 1 2 3 4 5 6; do
+            id=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
+              jq -r --arg tag "$TAG" '[.[] | select(.draft and .tag_name == $tag)][0].id // empty')
+            [ -n "$id" ] && break
+            sleep $((attempt * 2))
+          done
           if [ -z "$id" ]; then
             echo "::error::The draft release of ${TAG} is not in the list of releases."
             exit 1
